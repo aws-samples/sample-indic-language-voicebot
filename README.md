@@ -1,0 +1,71 @@
+# Introduction
+
+A real-time, multilingual voice assistant prototype that enables natural spoken conversations in multiple Indic languages — including Hindi, Bengali, Tamil, Telugu, Kannada, Malayalam, Marathi, Gujarati, Odia, Punjabi, and Assamese — as well as English.
+
+The application is built on the __Pipecat__ open-source framework and leverages __AWS services__ (Amazon Bedrock for LLM, Amazon Transcribe for STT, Amazon Polly for TTS, and Amazon Nova Sonic for speech-to-speech) alongside third-party providers like __Smallest AI__ for broader Indic language STT/TTS coverage. A __React__ frontend connects to a __FastAPI__ backend over WebSocket, streaming audio in real time for low-latency, interactive voice conversations. The infrastructure is defined as code using __AWS CDK__ for easy deployment.
+
+
+__Key Features:__
+
+- Real-time bidirectional audio streaming via WebSocket
+- Support for multiple Indic languages 
+- Pluggable STT/TTS pipeline — switch between AWS-native services, Smallest AI, or Amazon Nova Sonic
+- Tool-calling support (e.g., weather lookup) powered by Strands Agents and Pipecat function calling
+- Voice Activity Detection (VAD) using Silero for natural turn-taking
+- Capability to handle interruptions
+- 3D animated avatar or spectogram on the frontend
+- Dynamic, contextual waiting message for tools that take longer time to process
+- AWS CDK infrastructure for VPC, ECS, and Cognito-based authentication
+
+## Architecture
+
+![Architecture](architecture.png)
+
+## Data Flow
+
+1. __Connect__ — The React frontend authenticates via Cognito and opens a WebSocket to the FastAPI backend, passing the selected pipeline and language.
+2. __Capture__ — The browser captures microphone audio at 16 kHz, encodes it as base64 PCM16, and streams it to the backend over WebSocket.
+3. __Process__ — The backend runs a Pipecat pipeline: __STT → LLM (Bedrock) → TTS__ (or __Nova Sonic__ for end-to-end speech-to-speech). Silero VAD handles turn-taking, and Strands Agents enable tool use.
+4. __Respond__ — Generated audio is streamed back to the frontend, played via an AudioWorklet, and used to drive the visualizations.
+5. __Interrupt__ — If the user speaks mid-response, VAD triggers an interruption that stops playback immediately.
+
+## Prerequisites
+
+### Required Tools for Development & Deployment
+- **Python 3.12+** with pip
+- **Node.js 18+** with npm
+- **AWS CLI** configured with appropriate credentials
+- **AWS CDK** (`npm install -g aws-cdk`)
+- **Docker** (for local testing and CDK deployments)
+- **Git**
+
+### AWS Account Requirements
+- Active AWS account with admin permissions
+- Development machine with above tools installed or optionally create a new Ubuntu EC2 machine and install above tools
+
+### Other Requirements
+- **Smallest.ai API Key** (alternative to AWS STT/TTS)
+
+## Setting up
+- In your AWS account, create a Bedrock knowledgebase and a secret in the Secret manager.
+- Clone this repo to an Ubuntu machine.
+- Update the infra/cdk.json with the knowledgebase ID and secret name.
+- Run the following commands to deploy the backend.
+    ```
+    cd infra
+    pip install -r requirements.txt
+    cdk deploy
+    ```
+- In your AWS account, find the Cognito Userpool created by the above deployment and a user.
+- In your browser, access the endpoint given by the deployment command above and login with the user you just created.
+
+## Customizing
+To change the behaviour of the bot, you can edit the prompt and the set of tools in the `backend/usecase.py` file. You may also want to load the rigth set of files into the Bedrock knowledgebase for the bot to answer correctly based on facts. Remember to re-deploy after your changes.
+
+## Tearing down
+- In your AWS account, delete the Bedrock knowledgebase and the secret in the Secret manager.
+- Run the following commands to remove the backend.
+    ```
+    cd infra
+    cdk destroy
+    ```

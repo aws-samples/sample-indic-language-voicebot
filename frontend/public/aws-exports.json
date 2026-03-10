@@ -1,0 +1,15 @@
+{
+    "amplify": {
+        "Auth": {
+            "Cognito": {
+                "userPoolClientId": "3vsokdt6gao4n6s2li9ltgt1ug",
+                "userPoolId": "ap-south-1_MI85dRnKK",
+                "identityPoolId": "ap-south-1:b80d4ca6-3dc6-416b-ad8a-58096cf303bd",
+                "region": "ap-south-1"
+            }
+        }
+    },
+    "websocket": {
+        "apiUrl": "ws://localhost:8080"
+    }
+}
