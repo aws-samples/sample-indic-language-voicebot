@@ -56,7 +56,7 @@ __Key Features:__
     pip install -r requirements.txt
     cdk deploy
     ```
-- In your AWS account, find the Cognito Userpool created by the above deployment and a user.
+- In your AWS account, find the Cognito Userpool created by the above deployment and add a user.
 - In your browser, access the endpoint given by the deployment command above and login with the user you just created.
 
 ## Customizing
