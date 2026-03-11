@@ -20,7 +20,6 @@ from aws_cdk import (
     aws_secretsmanager as secretsmanager,
     aws_ssm as ssm,
     aws_s3_deployment as s3_deployment,
-    aws_kms as kms,
 )
 from constructs import Construct
 from aws_cdk.aws_ecr_assets import Platform
@@ -134,42 +133,10 @@ class InfraStack(Stack):
             }
         )
         
-        # KMS key for data-at-rest encryption (ECS, CloudWatch Logs)
-        encryption_key = kms.Key(
-            self, "VoicebotEncryptionKey",
-            enable_key_rotation=True,
-            description="KMS key for Voicebot data-at-rest encryption",
-            removal_policy=RemovalPolicy.DESTROY
-        )
-
-        # Allow CloudWatch Logs to use the KMS key
-        encryption_key.add_to_resource_policy(
-            iam.PolicyStatement(
-                actions=[
-                    "kms:Encrypt*",
-                    "kms:Decrypt*",
-                    "kms:ReEncrypt*",
-                    "kms:GenerateDataKey*",
-                    "kms:Describe*"
-                ],
-                principals=[iam.ServicePrincipal(f"logs.{region}.amazonaws.com")],
-                resources=["*"],
-                conditions={
-                    "ArnLike": {
-                        "kms:EncryptionContext:aws:logs:arn": f"arn:aws:logs:{region}:{account}:log-group:*"
-                    }
-                }
-            )
-        )
-
         cluster = ecs.Cluster(
             self, "VoicebotCluster",
             vpc=vpc,
             cluster_name="voicebot-cluster",
-            execute_command_configuration=ecs.ExecuteCommandConfiguration(
-                kms_key=encryption_key,
-                logging=ecs.ExecuteCommandLogging.DEFAULT
-            )
         )
 
         task_definition = ecs.FargateTaskDefinition(
@@ -195,11 +162,8 @@ class InfraStack(Stack):
                     "bedrock:InvokeModelWithResponseStream"
                 ],
                 resources=[
-                    f"arn:aws:bedrock:{region}::foundation-model/*",
-                    f"arn:aws:bedrock:{region}:{account}:inference-profile/*",
-                    # Nova Sonic requires us-east-1
-                    "arn:aws:bedrock:us-east-1::foundation-model/*",
-                    f"arn:aws:bedrock:us-east-1:{account}:inference-profile/*",
+                    f"arn:aws:bedrock:*::foundation-model/*",
+                    f"arn:aws:bedrock:*:{account}:inference-profile/*"
                 ]
             )
         )
@@ -213,10 +177,9 @@ class InfraStack(Stack):
         secret = secretsmanager.Secret.from_secret_name_v2(self, "VoicebotSecret", secret_name)
         secret.grant_read(task_definition.task_role)
 
-        # CloudWatch Log Group with KMS encryption for ECS container logs
+        # CloudWatch Log Group for ECS container logs
         log_group = logs.LogGroup(
             self, "VoicebotLogGroup",
-            encryption_key=encryption_key,
             removal_policy=RemovalPolicy.DESTROY,
             retention=logs.RetentionDays.ONE_MONTH
         )
