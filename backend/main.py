@@ -281,7 +281,7 @@ async def create_stt_tts_services(pipeline, language):
         )
       
     else:
-        raise ValueError(f"Unsupported pipeline vendor: {pipeline_vendor}")
+        raise ValueError(f"Unsupported pipeline vendor:")
 
     return (stt, tts)
 

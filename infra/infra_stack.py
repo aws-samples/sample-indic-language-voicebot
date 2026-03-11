@@ -19,7 +19,8 @@ from aws_cdk import (
     aws_certificatemanager as acm,
     aws_secretsmanager as secretsmanager,
     aws_ssm as ssm,
-    aws_s3_deployment as s3_deployment
+    aws_s3_deployment as s3_deployment,
+    aws_kms as kms,
 )
 from constructs import Construct
 from aws_cdk.aws_ecr_assets import Platform
@@ -133,25 +134,48 @@ class InfraStack(Stack):
             }
         )
         
+        # KMS key for data-at-rest encryption (ECS, CloudWatch Logs)
+        encryption_key = kms.Key(
+            self, "VoicebotEncryptionKey",
+            enable_key_rotation=True,
+            description="KMS key for Voicebot data-at-rest encryption",
+            removal_policy=RemovalPolicy.DESTROY
+        )
+
+        # Allow CloudWatch Logs to use the KMS key
+        encryption_key.add_to_resource_policy(
+            iam.PolicyStatement(
+                actions=[
+                    "kms:Encrypt*",
+                    "kms:Decrypt*",
+                    "kms:ReEncrypt*",
+                    "kms:GenerateDataKey*",
+                    "kms:Describe*"
+                ],
+                principals=[iam.ServicePrincipal(f"logs.{region}.amazonaws.com")],
+                resources=["*"],
+                conditions={
+                    "ArnLike": {
+                        "kms:EncryptionContext:aws:logs:arn": f"arn:aws:logs:{region}:{account}:log-group:*"
+                    }
+                }
+            )
+        )
+
         cluster = ecs.Cluster(
             self, "VoicebotCluster",
             vpc=vpc,
-            cluster_name="voicebot-cluster"
+            cluster_name="voicebot-cluster",
+            execute_command_configuration=ecs.ExecuteCommandConfiguration(
+                kms_key=encryption_key,
+                logging=ecs.ExecuteCommandLogging.DEFAULT
+            )
         )
 
         task_definition = ecs.FargateTaskDefinition(
             self, "VoicebotTaskDef",
             memory_limit_mib=8192,
             cpu=2048,
-        )
-        task_definition.add_to_task_role_policy(
-            iam.PolicyStatement(
-                actions=[
-                    "logs:CreateLogStream",
-                    "logs:PutLogEvents"
-                ],
-                resources=["*"]
-            )
         )
         task_definition.add_to_task_role_policy(
             iam.PolicyStatement(
@@ -171,8 +195,11 @@ class InfraStack(Stack):
                     "bedrock:InvokeModelWithResponseStream"
                 ],
                 resources=[
-                    "arn:aws:bedrock:*::foundation-model/*",
-                    "arn:aws:bedrock:*:*:inference-profile/*",
+                    f"arn:aws:bedrock:{region}::foundation-model/*",
+                    f"arn:aws:bedrock:{region}:{account}:inference-profile/*",
+                    # Nova Sonic requires us-east-1
+                    "arn:aws:bedrock:us-east-1::foundation-model/*",
+                    f"arn:aws:bedrock:us-east-1:{account}:inference-profile/*",
                 ]
             )
         )
@@ -185,6 +212,28 @@ class InfraStack(Stack):
 
         secret = secretsmanager.Secret.from_secret_name_v2(self, "VoicebotSecret", secret_name)
         secret.grant_read(task_definition.task_role)
+
+        # CloudWatch Log Group with KMS encryption for ECS container logs
+        log_group = logs.LogGroup(
+            self, "VoicebotLogGroup",
+            encryption_key=encryption_key,
+            removal_policy=RemovalPolicy.DESTROY,
+            retention=logs.RetentionDays.ONE_MONTH
+        )
+
+        # Scoped CloudWatch Logs permissions for the task role
+        task_definition.add_to_task_role_policy(
+            iam.PolicyStatement(
+                actions=[
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                ],
+                resources=[
+                    log_group.log_group_arn,
+                    f"{log_group.log_group_arn}:*"
+                ]
+            )
+        )
         
         container = task_definition.add_container(
             "VoicebotContainer",
@@ -203,8 +252,15 @@ class InfraStack(Stack):
                 "SMALLEST_API_KEY": secret.secret_arn
             },
             logging=ecs.LogDrivers.aws_logs(
-                stream_prefix="voicebot"
+                stream_prefix="voicebot",
+                log_group=log_group
             )
+        )
+
+        # Look up the AWS-managed CloudFront origin-facing prefix list
+        cloudfront_prefix_list = ec2.PrefixList.from_lookup(
+            self, "CloudFrontPrefixList",
+            prefix_list_name="com.amazonaws.global.cloudfront.origin-facing"
         )
 
         service_sg = ec2.SecurityGroup(
@@ -214,12 +270,6 @@ class InfraStack(Stack):
             allow_all_outbound=True
         )
 
-        service_sg.add_ingress_rule(
-            peer=ec2.Peer.any_ipv4(),
-            connection=ec2.Port.tcp(8080),
-            description="Allow health check and websocket from NLB"
-        )
-
         service = ecs.FargateService(
             self, "VoicebotService",
             cluster=cluster,
@@ -227,7 +277,9 @@ class InfraStack(Stack):
             desired_count=1,
             assign_public_ip=False,
             security_groups=[service_sg],
-            vpc_subnets=private_subnet_selection
+            vpc_subnets=private_subnet_selection,
+            min_healthy_percent=100,
+            max_healthy_percent=200
         )
 
         nlb_sg = ec2.SecurityGroup(
@@ -238,9 +290,16 @@ class InfraStack(Stack):
         )
 
         nlb_sg.add_ingress_rule(
-            peer=ec2.Peer.any_ipv4(),
+            peer=ec2.Peer.prefix_list(cloudfront_prefix_list.prefix_list_id),
             connection=ec2.Port.tcp(80),
-            description="Allow HTTP/WebSocket traffic"
+            description="Allow HTTP/WebSocket traffic only from CloudFront"
+        )
+
+        # ECS Service SG - allow traffic only from NLB
+        service_sg.add_ingress_rule(
+            peer=nlb_sg,
+            connection=ec2.Port.tcp(8080),
+            description="Allow traffic only from NLB"
         )
 
         nlb = elbv2.NetworkLoadBalancer(
@@ -384,6 +443,10 @@ class InfraStack(Stack):
             f'/{self.stack_name}/VoicebotUserPool/Resource',
             [
                 {
+                    'id': 'AwsSolutions-COG2',
+                    'reason': 'MFA not required for sample/demo code. Users are admin-created only.'
+                },
+                {
                     'id': 'AwsSolutions-COG3',
                     'reason': 'Advanced security mode not required for sample code.'
                 }
@@ -415,7 +478,9 @@ class InfraStack(Stack):
             [
                 {
                     'id': 'AwsSolutions-IAM5',
-                    'reason': 'Wildcards required for Transcribe, Polly, and CloudWatch Logs service-level actions.'
+                    'reason': 'Transcribe and Polly do not support resource-level permissions (resources:* required). '
+                              'Bedrock foundation-model/* wildcards needed for model flexibility within scoped regions. '
+                              'CloudWatch Logs scoped to specific log group. Secrets Manager grant generated by CDK.'
                 }
             ]
         )
@@ -445,17 +510,7 @@ class InfraStack(Stack):
             [
                 {
                     'id': 'AwsSolutions-EC23',
-                    'reason': 'Open ingress required for public-facing NLB accepting WebSocket connections.'
-                }
-            ]
-        )
-
-        cdk_nag.NagSuppressions.add_resource_suppressions_by_path(self,
-            f'/{self.stack_name}/VoicebotServiceSG/Resource',
-            [
-                {
-                    'id': 'AwsSolutions-EC23',
-                    'reason': 'Service is in a private subnet, accessible only from within the VPC.'
+                    'reason': 'NLB ingress restricted to CloudFront origin-facing IPs via AWS-managed prefix list.'
                 }
             ]
         )
@@ -484,6 +539,14 @@ class InfraStack(Stack):
                 {
                     'id': 'AwsSolutions-CFR5',
                     'reason': 'HTTP_ONLY to origin is acceptable for prototypes as NLB is within AWS network. CloudFront terminates TLS at edge for viewer connections.'
+                },
+                {
+                    'id': 'AwsSolutions-CFR1',
+                    'reason': 'Geo restrictions not required for sample/demo code.'
+                },
+                {
+                    'id': 'AwsSolutions-CFR2',
+                    'reason': 'AWS WAF integration not required for sample/demo code.'
                 }
             ]
         )
