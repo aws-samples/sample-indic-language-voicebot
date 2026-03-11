@@ -48,6 +48,14 @@ __Key Features:__
 
 ## Setting up
 - In your AWS account, create a Bedrock knowledgebase and a secret in the Secret manager.
+AWS CLI command to create secret for Smallest.ai
+```
+aws secretsmanager create-secret \
+    --name "smallest_key" \
+    --description "Smallest.ai API key for TTS/STT" \
+    --secret-string "sk_your_actual_api_key_here" \
+    --region ap-south-1
+```
 - Clone this repo to an Ubuntu machine.
 - Update the infra/cdk.json with the knowledgebase ID and secret name.
 - Run the following commands to deploy the backend.
