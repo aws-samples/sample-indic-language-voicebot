@@ -35,6 +35,10 @@ class AudioProcessor extends AudioWorkletProcessor {
                 // Clear the buffer and reset position
                 this.buffer = new Float32Array(0);
                 this.position = 0;
+            } else if (event.data.type === 'stop') {
+                // Clear buffer on interruption to stop playback immediately
+                this.buffer = new Float32Array(0);
+                this.position = 0;
             }
         };
     }
