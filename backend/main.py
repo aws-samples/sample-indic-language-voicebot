@@ -29,7 +29,8 @@ from pipecat.transports.websocket.fastapi import (
 )
 from pipecat.transcriptions.language import Language
 from pipecat.services.aws.llm import AWSBedrockLLMService
-from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService, Params
+# from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService, Params
+from patch.llm import AWSNovaSonicLLMService, Params
 from pipecat.services.aws.tts import AWSPollyTTSService
 from pipecat.services.aws.stt import AWSTranscribeSTTService
 from pipecat.frames.frames import Frame, LLMRunFrame, TextFrame, LLMTextFrame, LLMFullResponseStartFrame, LLMFullResponseEndFrame
