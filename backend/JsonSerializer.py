@@ -31,7 +31,7 @@ from pipecat.frames.frames import (
     StartInterruptionFrame,
     StartFrame,
 )
-from pipecat.serializers.base_serializer import FrameSerializer, FrameSerializer
+from pipecat.serializers.base_serializer import FrameSerializer, FrameSerializerType
 
 load_dotenv(override=True)
 
@@ -58,6 +58,10 @@ class JsonSerializer(FrameSerializer):
     messages containing base64-encoded audio data. It supports bidirectional
     serialization for real-time audio streaming over WebSocket connections.
     """
+    @property
+    def type(self) -> FrameSerializerType:
+        return FrameSerializerType.TEXT
+
 
     def __init__(self, sample_rate: int):
         """
