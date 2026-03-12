@@ -327,6 +327,7 @@ class InfraStack(Stack):
         distribution = cloudfront.Distribution(
             self, "VoicebotDistribution",
             comment="Voicebot Frontend Distribution",
+            geo_restriction=cloudfront.GeoRestriction.allowlist("IN"),
             default_behavior=cloudfront.BehaviorOptions(
                 origin=origins.S3BucketOrigin.with_origin_access_control(website_bucket),
                 viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
@@ -502,10 +503,6 @@ class InfraStack(Stack):
                 {
                     'id': 'AwsSolutions-CFR5',
                     'reason': 'HTTP_ONLY to origin is acceptable for prototypes as NLB is within AWS network. CloudFront terminates TLS at edge for viewer connections.'
-                },
-                {
-                    'id': 'AwsSolutions-CFR1',
-                    'reason': 'Geo restrictions not required for sample/demo code.'
                 },
                 {
                     'id': 'AwsSolutions-CFR2',
