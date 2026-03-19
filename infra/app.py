@@ -16,6 +16,8 @@ env = Environment(
     account=os.getenv('CDK_DEFAULT_ACCOUNT'),
     region=os.getenv('CDK_DEFAULT_REGION')
 )
-InfraStack(app, "VoicebotStack", env=env, termination_protection=True)
+InfraStack(app, "VoicebotStack", 
+    description="Voicebot with speech to speech as well as STT-LLM-TTS pipelines (uksb-qon0ui1aa6).",
+    env=env, termination_protection=True)
 
 app.synth()
