@@ -33,7 +33,7 @@ __Key Features:__
 
 ### Required Tools for Development & Deployment
 - **Python 3.12+** with pip
-- **Node.js 18+** with npm
+- **Node.js 22+** with npm
 - **AWS CLI** configured with appropriate credentials
 - **AWS CDK** (`npm install -g aws-cdk`)
 - **Docker** (for local testing and CDK deployments)
