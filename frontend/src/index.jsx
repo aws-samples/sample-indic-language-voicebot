@@ -9,7 +9,7 @@ import '@aws-amplify/ui-react/styles.css';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import './index.css';
 
-import App from './App';
+import App from './App.jsx';
 
 const response = await fetch('/aws-exports.json')
 if (!response.ok) {

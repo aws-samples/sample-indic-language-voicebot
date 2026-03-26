@@ -7,8 +7,8 @@ import { fetchAuthSession } from 'aws-amplify/auth';
 
 import './App.css';
 import useAudio, { pcm16ToFloat } from './audio.js'
-import Hologram from './Hologram.js';
-import Spectrum from './Spectrum.js';
+import Hologram from './Hologram.jsx';
+import Spectrum from './Spectrum.jsx';
 import { get_rest_pose_visemes, calculateVisemeWeights } from './viseme.js';
 
 const PIPELINES = [

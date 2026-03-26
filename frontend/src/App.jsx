@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT-0
 
 import { Authenticator } from '@aws-amplify/ui-react';
-import Content from './Content'
+import Content from './Content.jsx'
 import './App.css';
 
 function App({ apiUrl }) {
