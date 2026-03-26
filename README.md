@@ -58,9 +58,14 @@ aws secretsmanager create-secret \
 ```
 - Clone this repo to an Ubuntu machine.
 - Update the infra/cdk.json with the knowledgebase ID and secret name.
-- Run the following commands to deploy the backend.
+- Install frontend dependencies and deploy the infrastructure.
     ```
-    cd infra
+    # Install frontend dependencies
+    cd frontend
+    npm install
+
+    # Deploy the infrastructure (automatically builds frontend)
+    cd ../infra
     pip install -r requirements.txt
     cdk deploy
     ```
