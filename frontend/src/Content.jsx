@@ -7,9 +7,7 @@ import { fetchAuthSession } from 'aws-amplify/auth';
 
 import './App.css';
 import useAudio, { pcm16ToFloat } from './audio.js'
-import Hologram from './Hologram.jsx';
 import Spectrum from './Spectrum.jsx';
-import { get_rest_pose_visemes, calculateVisemeWeights } from './viseme.js';
 
 const PIPELINES = [
     {
@@ -43,11 +41,6 @@ const PIPELINES = [
     }
 ];
 
-const VISUALIZATIONS = [
-    { value: 'hologram', label: 'Hologram' },
-    { value: 'bars', label: 'Spectrum bars' }
-];
-
 function Content({ signOut, user, apiUrl }) {
     const [headerVisible, setHeaderVisible] = useState(true);
     const [isEngaged, setEngaged] = useState(false);
@@ -63,13 +56,11 @@ function Content({ signOut, user, apiUrl }) {
         }
         return {
             pipeline: PIPELINES[0].value,
-            language: PIPELINES[0].languages[0].value,
-            visualization: VISUALIZATIONS[0].value
+            language: PIPELINES[0].languages[0].value
         };
     });
 
     const wsRef = useRef(null);
-    const hologramRef = useRef(null);
     const micSpectrumRef = useRef(null);
     const botSpectrumRef = useRef(null);
     const micAnalyserRef = useRef(null);
@@ -93,34 +84,32 @@ function Content({ signOut, user, apiUrl }) {
         wsRef.current.onopen = async () => {
             initAudio(onAudioCapture);
 
-            if (settings.visualization === 'bars') {
-                audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
-                const sampleRate = audioContextRef.current.sampleRate;
+            audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
+            const sampleRate = audioContextRef.current.sampleRate;
 
-                // Create mic analyser
-                try {
-                    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                    const micSource = audioContextRef.current.createMediaStreamSource(stream);
-                    micAnalyserRef.current = audioContextRef.current.createAnalyser();
-                    micAnalyserRef.current.fftSize = 2048;
-                    micAnalyserRef.current.smoothingTimeConstant = 0.85;
-                    micSource.connect(micAnalyserRef.current);
+            // Create mic analyser
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                const micSource = audioContextRef.current.createMediaStreamSource(stream);
+                micAnalyserRef.current = audioContextRef.current.createAnalyser();
+                micAnalyserRef.current.fftSize = 2048;
+                micAnalyserRef.current.smoothingTimeConstant = 0.85;
+                micSource.connect(micAnalyserRef.current);
 
-                    if (micSpectrumRef.current) {
-                        micSpectrumRef.current.setAnalyser(micAnalyserRef.current, sampleRate);
-                    }
-                } catch (error) {
-                    console.error('Error initializing mic analyser:', error);
+                if (micSpectrumRef.current) {
+                    micSpectrumRef.current.setAnalyser(micAnalyserRef.current, sampleRate);
                 }
+            } catch (error) {
+                console.error('Error initializing mic analyser:', error);
+            }
 
-                // Create bot analyser
-                botAnalyserRef.current = audioContextRef.current.createAnalyser();
-                botAnalyserRef.current.fftSize = 2048;
-                botAnalyserRef.current.smoothingTimeConstant = 0.85;
+            // Create bot analyser
+            botAnalyserRef.current = audioContextRef.current.createAnalyser();
+            botAnalyserRef.current.fftSize = 2048;
+            botAnalyserRef.current.smoothingTimeConstant = 0.85;
 
-                if (botSpectrumRef.current) {
-                    botSpectrumRef.current.setAnalyser(botAnalyserRef.current, sampleRate);
-                }
+            if (botSpectrumRef.current) {
+                botSpectrumRef.current.setAnalyser(botAnalyserRef.current, sampleRate);
             }
         };
 
@@ -133,7 +122,6 @@ function Content({ signOut, user, apiUrl }) {
 
             if (chunk.event === 'stop' || chunk.event === 'interruption') {
                 stopAudio();
-                stopTalking();
 
             } else if (chunk.event === 'media') {
                 try {
@@ -146,19 +134,7 @@ function Content({ signOut, user, apiUrl }) {
 
                     const float32Array = pcm16ToFloat(bytes.buffer);
 
-                    const pcmData = new Int16Array(float32Array.length);
-                    for (let i = 0; i < float32Array.length; i++) {
-                        // Clamp to [-1, 1] and convert to 16-bit integer
-                        const s = Math.max(-1, Math.min(1, float32Array[i]));
-                        pcmData[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-                    }
-
-                    const visemeWeights = calculateVisemeWeights(pcmData);
-                    if (hologramRef.current) {
-                        hologramRef.current.receiveVisemeWeights(visemeWeights);
-                    }
-
-                    if (botAnalyserRef.current && audioContextRef.current && settings.visualization === 'bars') {
+                    if (botAnalyserRef.current && audioContextRef.current) {
                         const buffer = audioContextRef.current.createBuffer(1, float32Array.length, audioContextRef.current.sampleRate);
                         buffer.copyToChannel(float32Array, 0);
                         const source = audioContextRef.current.createBufferSource();
@@ -186,13 +162,6 @@ function Content({ signOut, user, apiUrl }) {
         };
     };
 
-    const stopTalking = () => {
-        if (hologramRef.current) {
-            const visemeWeights = get_rest_pose_visemes();
-            hologramRef.current.receiveVisemeWeights(visemeWeights);
-        }
-    }
-
     const onAudioCapture = (payload) => {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
             wsRef.current.send(payload);
@@ -204,7 +173,6 @@ function Content({ signOut, user, apiUrl }) {
             wsRef.current.close();
         }
 
-        stopTalking();
         cleanupAudio();
 
         if (micSpectrumRef.current) {
@@ -269,14 +237,8 @@ function Content({ signOut, user, apiUrl }) {
 
             < div className="main-container" onClick={() => setHeaderVisible(!headerVisible)}>
                 <div id="app" style={{ width: '100%', height: '100%', position: 'relative', background: 'radial-gradient(circle at center, #102010 0%, #000 70%)' }}>
-                    {settings.visualization === 'hologram' ? (
-                        <Hologram ref={hologramRef} containerId={"app"} />
-                    ) : (
-                        <>
-                            <Spectrum ref={micSpectrumRef} color="#01ff01" />
-                            <Spectrum ref={botSpectrumRef} color="#0101ff" />
-                        </>
-                    )}
+                    <Spectrum ref={micSpectrumRef} color="#01ff01" />
+                    <Spectrum ref={botSpectrumRef} color="#0101ff" />
                 </div>
             </div >
 
@@ -315,23 +277,6 @@ function Content({ signOut, user, apiUrl }) {
                                 {PIPELINES.find(pipeline => pipeline.value === settings.pipeline).languages.map(language => (
                                     <option key={language.value} value={language.value}>
                                         {language.label}
-                                    </option>
-                                ))}
-                            </Form.Select>
-                        </Form.Group>
-
-                        <Form.Group className="mb-3">
-                            <Form.Label>Visualization</Form.Label>
-                            <Form.Select
-                                value={settings.visualization}
-                                onChange={(e) => setSettings(prev => ({
-                                    ...prev,
-                                    visualization: e.target.value
-                                }))}
-                            >
-                                {VISUALIZATIONS.map(visualization => (
-                                    <option key={visualization.value} value={visualization.value}>
-                                        {visualization.label}
                                     </option>
                                 ))}
                             </Form.Select>
