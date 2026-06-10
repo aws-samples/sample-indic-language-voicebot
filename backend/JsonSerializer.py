@@ -28,7 +28,7 @@ from pipecat.frames.frames import (
     AudioRawFrame,
     Frame,
     InputAudioRawFrame,
-    InterruptionTaskFrame,
+    InterruptionFrame,
     StartFrame,
 )
 from pipecat.serializers.base_serializer import FrameSerializer
@@ -81,7 +81,7 @@ class JsonSerializer(FrameSerializer):
                     "data": audio_base64
                 })
 
-            elif isinstance(frame, InterruptionTaskFrame):
+            elif isinstance(frame, InterruptionFrame):
                 return json.dumps({
                     "event": MessageType.INTERRUPTION,
                     "data": None
