@@ -28,10 +28,10 @@ from pipecat.frames.frames import (
     AudioRawFrame,
     Frame,
     InputAudioRawFrame,
-    StartInterruptionFrame,
+    InterruptionTaskFrame,
     StartFrame,
 )
-from pipecat.serializers.base_serializer import FrameSerializer, FrameSerializer
+from pipecat.serializers.base_serializer import FrameSerializer
 
 load_dotenv(override=True)
 
@@ -53,12 +53,7 @@ class MessageType:
 class JsonSerializer(FrameSerializer):
 
     def __init__(self, sample_rate: int):
-        """
-        Initialize the serializer with configuration parameters.
-        
-        Args:
-            frame (StartFrame): The initial frame containing setup information
-        """
+        super().__init__()
         self._sample_rate = sample_rate
 
     async def serialize(self, frame: Frame) -> str | None:
@@ -86,7 +81,7 @@ class JsonSerializer(FrameSerializer):
                     "data": audio_base64
                 })
 
-            elif isinstance(frame, StartInterruptionFrame):
+            elif isinstance(frame, InterruptionTaskFrame):
                 return json.dumps({
                     "event": MessageType.INTERRUPTION,
                     "data": None
@@ -128,19 +123,20 @@ class JsonSerializer(FrameSerializer):
         """
         try:
             message = json.loads(data)
+            logger.debug(f"Received WS message event: {message.get('event')}, data length: {len(message.get('data', '') or '')}")
             if message["event"] == MessageType.MEDIA:
-                # Decode base64 audio data back to raw PCM bytes
                 audio_data = base64.b64decode(message["data"])
-                
+                logger.debug(f"Decoded audio: {len(audio_data)} bytes")
+
                 return InputAudioRawFrame(
                     audio=audio_data,
-                    num_channels=1,  # Mono audio
+                    num_channels=1,
                     sample_rate=self._sample_rate
                 )
             else:
                 logger.warning(f'Unhandled message event: {message["event"]}')
                 return None
-            
+
         except Exception as e:
-            logger.error(f"Error deserializing data: {e}")
+            logger.error(f"Error deserializing data: {e}, raw data type: {type(data)}, preview: {str(data)[:100]}")
             return None

@@ -1,0 +1,107 @@
+voiceId,displayName,language,accent,gender,age,usecases
+devansh,Devansh,"hindi, english",indian,male,young,conversational
+maithili,Maithili,"hindi, english",indian,female,young,conversational
+kartik,Kartik,"hindi, english",indian,male,middle aged,"conversational, narrative story"
+neel,Neel,"hindi, english",indian,male,young,conversational
+maya,Maya,"hindi, english",indian,female,young,conversational
+anika,Anika,"hindi, english",indian,female,young,conversational
+sanjay,Sanjay,"hindi, english",indian,male,middle aged,"narrative story, character and animation"
+arjun,Arjun,"hindi, english",indian,male,young,conversational
+vivaan,Vivaan,"hindi, english",indian,male,young,conversational
+advika,Advika,"hindi, english",indian,female,young,conversational
+aisha,Aisha,"hindi, english",indian,female,young,conversational
+gaurav,Gaurav,"hindi, english",indian,male,young,conversational
+hitesh,Hitesh,"hindi, english",indian,male,young,conversational
+ishani,Ishani,"hindi, english",indian,female,young,conversational
+yuvika,Yuvika,"hindi, english",indian,female,young,conversational
+vaibhav,Vaibhav,"hindi, english",indian,male,young,conversational
+sana,Sana,"hindi, english",indian,female,young,conversational
+kunal,Kunal,"hindi, english",indian,male,young,conversational
+aarush,Aarush,"hindi, english",indian,male,young,conversational
+shivangi,Shivangi,"hindi, english",indian,female,young adult,"narrative story, character and animation"
+aarushi,Aarushi,"hindi, english",indian,female,young adult,"narrative story, character and animation"
+divya,Divya,"hindi, english",indian,female,young,general
+mohit,Mohit,"hindi, english",indian,male,young,conversational
+mihir,Mihir,"hindi, english",indian,male,young,conversational
+navya,Navya,"hindi, english",indian,male,Young,Voice Agent
+sameera,Sameera,"hindi, english",indian,female,young,conversational
+souvik,Souvik,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+chinmayi,Chinmayi,"hindi, english",indian,female,young,conversational
+srishti,Srishti,"hindi, english",indian,female,young,conversational
+sakshi,Sakshi,"hindi, english",indian,female,young,conversational
+sunidhi,Sunidhi,"hindi, english",indian,female,young,conversational
+aneer,Aneer,"hindi, english",indian,male,young,conversational
+krish,Krish,"hindi, english",indian,male,Young,Voice Agent
+myra,Myra,"hindi, english",indian,male,Young,Voice Agent
+avni,Avni,"hindi, english",indian,female,young,conversational
+reva,Reva,"hindi, english",indian,male,Young,Voice Agent
+harsh,Harsh,"hindi, english",indian,male,Young,Voice Agent
+irisha,Irisha,"hindi, english",indian,female,middle aged,"narrative story, informative and educational"
+siya,Siya,"hindi, english",indian,female,young,conversational
+anuja,Anuja,"hindi, english",indian,female,young,conversational
+atharv,Atharv,"hindi, english",indian,male,young,conversational
+kavya,Kavya,"hindi, english",indian,female,young,conversational
+parth,Parth,"hindi, english",indian,male,young,conversational
+aanya,Aanya,"hindi, english",indian,female,young,conversational
+siddharth,Siddharth,"hindi, english",indian,male,young,conversational
+rehan,Rehan,"hindi, english",indian,male,Young,Voice Agent
+veer,Veer,"hindi, english",indian,male,Young,Voice Agent
+imogen,Imogen,english,indian,female,Young,Voice Agent
+sudarshan,Sudarshan,"hindi, english",indian,male,middle aged,conversational
+harish,Harish,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,Young,conversational
+arun,Arun,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,Young,conversational
+venkat,Venkat,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,middle aged,conversational
+aadhav,Aadhav,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,Young,conversational
+rajan,Rajan,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,Young,conversational
+shreyas,Shreyas,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,Young,conversational
+zoya,Zoya,"hindi, english",indian,female,young,conversational
+nithya,Nithya,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,Young,conversational
+reyan,Reyan,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,Young,conversational
+Mihir,Mihir,"hindi, english",indian,male,young,conversational
+ashwin,Ashwin,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,middle aged,conversational
+surya,Surya,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,middle aged,conversational
+saanvi,Saanvi,"hindi, english, tamil, malayalam, telugu, kannada",indian,male,Young,conversational
+samarth,Samarth,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+ishan,Ishan,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+vedant,Vedant,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+ranbir,Ranbir,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+abir,Abir,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+aadya,Aadya,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,female,middle aged,conversational
+yuvan,Yuvan,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+amaira,Amaira,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,female,middle aged,conversational
+gurpreet,Gurpreet,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+harjot,Harjot,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+harleen,Harleen,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,female,middle aged,conversational
+jaspal,Jaspal,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+navdeep,Navdeep,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+balwinder,Balwinder,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+simran,Simran,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,female,middle aged,conversational
+soumya,Soumya,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,female,middle aged,conversational
+arnab,Arnab,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+pritam,Pritam,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+debashis,Debashis,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,conversational
+wasim,Wasim,"hindi, english",indian,male,young,conversational
+meera,Meera,"hindi, english",indian,female,middle aged,"narrative story, character and animation"
+tanvi,Tanvi,"hindi, english",indian,female,middle aged,"narrative story, character and animation"
+chirag,Chirag,"hindi, english",indian,male,middle aged,"entertainment and tv, informative and educational"
+rishika,Rishika,"hindi, english",indian,female,young,conversational
+ganya,Ganya,"hindi, english",indian,female,young,conversational
+khushi,Khushi,"hindi, english",indian,female,young,conversational
+nirupma,Nirupma,"hindi, english",indian,female,middle aged,"narrative story, character and animation"
+ram,Ram,"hindi, english",indian,male,middle aged,"narrative story, character and animation"
+kiara,Kiara,"hindi, english",indian,female,middle aged,"narrative story, character and animation"
+vikram,Vikram,"hindi, english",indian,male,middle aged,"narrative story, character and animation"
+aditi,Aditi,"hindi, english",indian,female,young,"conversational, entertainment and tv"
+radhika,Radhika,"hindi, english",indian,female,middle aged,"narrative story, informative and educational"
+yash,Yash,"hindi, english",indian,male,middle aged,"social media, character and animation"
+chinmay,Chinmay,"hindi, english",indian,male,middle aged,"narrative story, social media"
+nikita,Nikita,"hindi, english",indian,female,young,narrative story
+karan,Karan,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,male,middle aged,"narrative story, informative and educational"
+lakshya,Lakshya,"hindi, english",indian,male,young,"conversational, entertainment and tv"
+dhruv,Dhruv,"hindi, english",indian,male,young,"conversational, entertainment and tv"
+vaishnavi,Vaishnavi,"hindi, english, bengali, punjabi, marathi, gujarati, odia",indian,female,middle aged,conversational
+Sita,Sita,"hindi, english",indian,female,middle aged,Conversational
+Gargi,Gargi,"hindi, english",indian,female,Young,"Conersational, narrative story, informative and educational, meditative"
+naina,Naina,"hindi, english",indian,female,Young,Conversational
+Ruhi,Ruhi,"hindi, english",indian,female,middle aged,"Conersational, informative and educational, meditative"
+harshita,Harshita,"hindi, english",indian,female,middle aged,"Conersational, narrative story, informative and educational, meditative"

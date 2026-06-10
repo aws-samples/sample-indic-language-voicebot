@@ -47,7 +47,7 @@ from pipecat.frames.frames import (
     TTSTextFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
-    StartInterruptionFrame
+    
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response import (
@@ -1077,7 +1077,7 @@ class AWSNovaSonicLLMService(LLMService):
                             await self._report_assistant_response_text_added(content.text_content)
                     else:
                         logger.debug("---INTERRUPTED---")
-                        await self.push_frame(StartInterruptionFrame())
+                        await self.push_frame()
         elif content.role == Role.USER:
             if content.type == ContentType.TEXT:
                 if content.text_stage == TextStage.FINAL:

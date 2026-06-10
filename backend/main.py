@@ -16,6 +16,7 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from pipecat.audio.vad.silero import SileroVADAnalyzer, VADParams
+from pipecat.processors.audio.vad_processor import VADProcessor
 from pipecat.frames.frames import TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
@@ -29,14 +30,11 @@ from pipecat.transports.websocket.fastapi import (
 )
 from pipecat.transcriptions.language import Language
 from pipecat.services.aws.llm import AWSBedrockLLMService
-# from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService, Params
-from patch.llm import AWSNovaSonicLLMService, Params
 from pipecat.services.aws.tts import AWSPollyTTSService
 from pipecat.services.aws.stt import AWSTranscribeSTTService
 from pipecat.frames.frames import Frame, LLMRunFrame, TextFrame, LLMTextFrame, LLMFullResponseStartFrame, LLMFullResponseEndFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.frameworks.strands_agents import StrandsAgentsProcessor
-from pipecat.processors.transcript_processor import TranscriptProcessor
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
@@ -48,7 +46,7 @@ from strands import Agent, tool
 from strands.experimental.hooks import BeforeToolInvocationEvent
 from vendors.smallest_stt import SmallestSTTService, AudioEncoding, AudioChannel
 from vendors.smallest_stt import SmallestSTTService, SmallestSTTHTTPService, Model, AudioEncoding, AudioChannel
-from vendors.smallest_tts import SmallestTTSService, language_to_smallest_language
+from vendors.smallest_tts import SmallestTTSService, language_to_smallest_tts_language
 from pipecat.observers.loggers.llm_log_observer import LLMLogObserver
 from typing import Callable, Any
 from functools import wraps
@@ -68,7 +66,7 @@ SAMPLE_RATE = 16000
 
 LANGUAGE_GREETINGS = {
     'english': "Hello! How can I help you today?",
-    'hindi': "नमस्ते! मैं आज आपकी कैसे मदद कर सकता हूँ?",
+    'hindi': "नमस्ते! मैं आज आपकी कैसे मदद कर सकती हूँ?",
     'bengali': "নমস্কার! আমি আজ আপনাকে কীভাবে সাহায্য করতে পারি?",
     'gujarati': "નમસ્તે! હું આજે તમારી કેવી રીતે મદદ કરી શકું?",
     'kannada': "ನಮಸ್ಕಾರ! ನಾನು ಇಂದು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಬಹುದು?",
@@ -112,8 +110,8 @@ def get_voice_id_for_service(service_name: str, language: Language) -> str:
             Language.HI: 'Kajal',     # Hindi (India) - Neural voice
         },
         'smallest': {
-            Language.EN: 'aditi',     # English
-            Language.HI: 'aditi',     # Hindi
+            Language.EN: 'aisha',     # English
+            Language.HI: 'aisha',     # Hindi
             Language.BN: 'biswa',     # Bengali - fallback to Hindi
             Language.GU: 'gargi',     # Gujarati - fallback to Hindi
             Language.KN: 'vijay',     # Kannada - fallback to Hindi
@@ -257,7 +255,7 @@ async def create_stt_tts_services(pipeline, language):
         if language == 'multi':
             smallest_language = 'multi'
         else: 
-            smallest_language = language_to_smallest_language(language)
+            smallest_language = language_to_smallest_tts_language(language)
 
         if not smallest_language:
             logger.warning(f"Language {language} not supported by Smallest, defaulting to 'en'")
@@ -274,9 +272,9 @@ async def create_stt_tts_services(pipeline, language):
         )
         tts = SmallestTTSService(
             api_key=SMALLEST_API_KEY,
-            voice_id=voice_id,
-            params=SmallestTTSService.InputParams(
-                language=smallest_language,
+            settings=SmallestTTSService.Settings(
+                language=language,
+                voice=voice_id,
             )
         )
       
@@ -323,12 +321,13 @@ async def run_bot(websocket_client, pipeline, language):
             audio_out_enabled=True,
             audio_out_sample_rate=SAMPLE_RATE,
             add_wav_header=False,
-            vad_analyzer=SileroVADAnalyzer(params = VADParams(
-                min_volume=0.65
-            )),
             serializer=JsonSerializer(SAMPLE_RATE),
         ),
     )
+
+    vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(params=VADParams(
+        min_volume=0.65
+    )))
 
     if pipeline == 'novasonic':
         sonic_params = Params()
@@ -387,6 +386,7 @@ async def run_bot(websocket_client, pipeline, language):
         task_pipeline = Pipeline(
             [
                 transport.input(),
+                vad,
                 stt,
                 context_aggregator.user(),
                 StrandsAgentsProcessor(agent),
