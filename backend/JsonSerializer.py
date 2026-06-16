@@ -123,10 +123,8 @@ class JsonSerializer(FrameSerializer):
         """
         try:
             message = json.loads(data)
-            logger.debug(f"Received WS message event: {message.get('event')}, data length: {len(message.get('data', '') or '')}")
             if message["event"] == MessageType.MEDIA:
                 audio_data = base64.b64decode(message["data"])
-                logger.debug(f"Decoded audio: {len(audio_data)} bytes")
 
                 return InputAudioRawFrame(
                     audio=audio_data,

@@ -22,8 +22,10 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineParams, PipelineTask
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
 from pipecat.processors.text_transformer import StatelessTextTransformer
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
+from pipecat.turns.user_start.transcription_user_turn_start_strategy import TranscriptionUserTurnStartStrategy
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
@@ -46,6 +48,9 @@ from strands import Agent, tool
 from strands.experimental.hooks import BeforeToolInvocationEvent
 from vendors.smallest_stt import SmallestSTTService, AudioEncoding, AudioChannel
 from vendors.smallest_stt import SmallestSTTService, SmallestSTTHTTPService, Model, AudioEncoding, AudioChannel
+# from patch.llm import AWSNovaSonicLLMService, Params
+from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService, Params, AudioConfig, AWSNovaSonicLLMSettings
+
 from vendors.smallest_tts import SmallestTTSService, language_to_smallest_tts_language
 from pipecat.observers.loggers.llm_log_observer import LLMLogObserver
 from typing import Callable, Any
@@ -116,7 +121,8 @@ def get_voice_id_for_service(service_name: str, language: Language) -> str:
             Language.GU: 'gargi',     # Gujarati - fallback to Hindi
             Language.KN: 'vijay',     # Kannada - fallback to Hindi
             Language.MR: 'karan',     # Marathi - fallback to Hindi
-            Language.TA: 'vidya',     # Tamil - fallback to Hindi
+            Language.TA: 'vidya',     # Tamil - fallback to Hindi,
+            Language.ML: 'harish'
         },
         'novasonic': {
             Language.EN: 'tiffany',  # English (US) - Neural voice
@@ -275,6 +281,7 @@ async def create_stt_tts_services(pipeline, language):
             settings=SmallestTTSService.Settings(
                 language=language,
                 voice=voice_id,
+                speed=0.8
             )
         )
       
@@ -330,23 +337,28 @@ async def run_bot(websocket_client, pipeline, language):
     )))
 
     if pipeline == 'novasonic':
-        sonic_params = Params()
-        sonic_params.input_sample_rate = SAMPLE_RATE
-        sonic_params.output_sample_rate = SAMPLE_RATE
+        audio_config = AudioConfig()
+        audio_config.input_sample_rate = SAMPLE_RATE
+        audio_config.output_sample_rate = SAMPLE_RATE
+
+        nova_sonic_settings = AWSNovaSonicLLMSettings()
+        nova_sonic_settings.system_instruction = system_prompt
+        nova_sonic_settings.voice = "kiara"
+        nova_sonic_settings.endpointing_sensitivity = "MEDIUM"
+        
 
         llm = AWSNovaSonicLLMService(
             secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
             access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
             session_token=os.getenv("AWS_SESSION_TOKEN"),
             region="us-east-1",
-            voice_id="kiara",
-            system_instruction=system_prompt,
-            params = sonic_params,
+            settings=nova_sonic_settings,
+            audio_config = audio_config,
         )
 
         tools = create_pipecat_tools(get_tools())
         for tool_func in tools:
-            llm.register_direct_function(tool_func, cancel_on_interruption=True)
+            llm.register_direct_function(tool_func, cancel_on_interruption=False)
 
         context = LLMContext(
             messages=[
@@ -355,7 +367,17 @@ async def run_bot(websocket_client, pipeline, language):
             ],
             tools= ToolsSchema(standard_tools=tools)
         )
-        context_aggregator = LLMContextAggregatorPair(context)
+        context_aggregator = LLMContextAggregatorPair(
+            context,
+            user_params=LLMUserAggregatorParams(
+                user_turn_strategies=UserTurnStrategies(
+                    start=[TranscriptionUserTurnStartStrategy(
+                        enable_interruptions=True,
+                        enable_user_speaking_frames=False,
+                    )],
+                )
+            ),
+        )
 
         task_pipeline = Pipeline(
             [
