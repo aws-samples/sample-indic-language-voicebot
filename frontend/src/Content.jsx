@@ -28,7 +28,6 @@ const PIPELINES = [
             { value: 'bengali', label: 'Bengali' },
             { value: 'tamil', label: 'Tamil' },
             { value: 'kannada', label: 'Kannada' },
-            { value: 'multi', label: 'Multi language' }
         ]
     },
     {
