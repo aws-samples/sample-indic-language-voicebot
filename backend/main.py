@@ -41,19 +41,14 @@ from pipecat.services.llm_service import FunctionCallParams
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from mcp.client.session_group import StreamableHttpParameters
-from mcp.client.streamable_http import streamablehttp_client
 from pipecat.services.elevenlabs.stt import ElevenLabsRealtimeSTTService, ElevenLabsSTTService
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from strands import Agent, tool
 from strands.experimental.hooks import BeforeToolInvocationEvent
-from vendors.smallest_stt import SmallestSTTService, AudioEncoding, AudioChannel
-from vendors.smallest_stt import SmallestSTTService, SmallestSTTHTTPService, Model, AudioEncoding, AudioChannel
-# from patch.llm import AWSNovaSonicLLMService, Params
 from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService, Params, AudioConfig, AWSNovaSonicLLMSettings
-
-from vendors.smallest_tts import SmallestTTSService, language_to_smallest_tts_language
+from pipecat.services.smallest.stt import SmallestSTTService, SmallestSTTSettings
+from pipecat.services.smallest.tts import SmallestTTSService, language_to_smallest_tts_language
 from pipecat.observers.loggers.llm_log_observer import LLMLogObserver
-from typing import Callable, Any
 from functools import wraps
 import inspect
 
@@ -117,11 +112,11 @@ def get_voice_id_for_service(service_name: str, language: Language) -> str:
         'smallest': {
             Language.EN: 'aisha',     # English
             Language.HI: 'aisha',     # Hindi
-            Language.BN: 'biswa',     # Bengali - fallback to Hindi
+            Language.BN: 'arnab',     # Bengali - fallback to Hindi
             Language.GU: 'gargi',     # Gujarati - fallback to Hindi
-            Language.KN: 'vijay',     # Kannada - fallback to Hindi
+            Language.KN: 'ashwin',     # Kannada - fallback to Hindi
             Language.MR: 'karan',     # Marathi - fallback to Hindi
-            Language.TA: 'vidya',     # Tamil - fallback to Hindi,
+            Language.TA: 'nithya',     # Tamil - fallback to Hindi,
             Language.ML: 'harish'
         },
         'novasonic': {
@@ -258,22 +253,21 @@ async def create_stt_tts_services(pipeline, language):
         )
 
     elif pipeline.lower() == "smallest":
-        if language == 'multi':
-            smallest_language = 'multi'
-        else: 
-            smallest_language = language_to_smallest_tts_language(language)
+
+        smallest_language = language_to_smallest_tts_language(language)
 
         if not smallest_language:
             logger.warning(f"Language {language} not supported by Smallest, defaulting to 'en'")
             smallest_language = "en"
-        
-        stt = SmallestSTTHTTPService(
+        smallest_settings = SmallestSTTSettings()
+        smallest_settings.language = smallest_language
+        smallest_settings.numerals = "auto"
+
+        print("DEBUG LOG: SMALLEST LANGUAGE")
+        stt = SmallestSTTService(
             api_key=SMALLEST_API_KEY,
-            model=getattr(Model, "LIGHTNING"),
             language=smallest_language,
-            age_detection=False,
-            emotion_detection=False,
-            gender_detection=False,
+            settings=smallest_settings,
             sample_rate=SAMPLE_RATE
         )
         tts = SmallestTTSService(
@@ -281,8 +275,9 @@ async def create_stt_tts_services(pipeline, language):
             settings=SmallestTTSService.Settings(
                 language=language,
                 voice=voice_id,
-                speed=0.8
-            )
+                speed=0.9
+            ),
+            sample_rate= SAMPLE_RATE
         )
       
     else:
