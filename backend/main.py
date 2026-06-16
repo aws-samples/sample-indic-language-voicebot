@@ -53,7 +53,7 @@ from functools import wraps
 import inspect
 
 from JsonSerializer import JsonSerializer
-from utils import validate_websocket_auth, update_dredentials
+from utils import validate_websocket_auth, update_credentials
 from usecase import system_prompt, get_tools
 
 load_dotenv(override=True)
@@ -313,7 +313,7 @@ class ToolCallInterceptor(FrameProcessor):
         await self.push_frame(frame, direction)
 
 async def run_bot(websocket_client, pipeline, language):
-    update_dredentials()
+    update_credentials()
     
     transport = FastAPIWebsocketTransport(
         websocket=websocket_client,

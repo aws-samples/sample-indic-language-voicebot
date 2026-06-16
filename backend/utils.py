@@ -38,7 +38,7 @@ def validate_websocket_auth(query_params: dict) -> bool:
     logger.error("No authentication credentials provided.")
     return False
 
-def update_dredentials():
+def update_credentials():
     """
     Updates AWS credentials by fetching from ECS container metadata endpoint.
     Used in containerized environments to maintain fresh credentials.

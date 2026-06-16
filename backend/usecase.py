@@ -9,7 +9,7 @@ from typing import List, Dict
 from pipecat.services.llm_service import FunctionCallParams
 from strands import tool
 
-from utils import update_dredentials
+from utils import update_credentials
 
 session = boto3.Session()
 bedrock_agent_runtime = session.client('bedrock-agent-runtime')
@@ -52,7 +52,7 @@ async def policy_lookup(waiting_message:str, query: str) -> List[Dict]:
         The retrived responses
     """
     try:
-        update_dredentials()
+        update_credentials()
 
         response = bedrock_agent_runtime.retrieve(
             knowledgeBaseId=KNOWLEDGE_BASE_ID,
