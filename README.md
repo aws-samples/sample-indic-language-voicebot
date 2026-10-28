@@ -69,8 +69,8 @@ aws secretsmanager create-secret \
     pip install -r requirements.txt
     cdk deploy
     ```
-- In your AWS account, find the Cognito Userpool created by the above deployment and add a user.
-- In your browser, access the endpoint given by the deployment command above and login with the user you just created.
+- In your AWS account, find the Cognito Userpool created by the above deployment and add a user. When creating user, use your full email id in username field. 
+- In your browser, access the endpoint given by the deployment command above and login with the email id that you used to create the user.
 
 ## Customizing
 To change the behaviour of the bot, you can edit the prompt and the set of tools in the `backend/usecase.py` file. You may also want to load the rigth set of files into the Bedrock knowledgebase for the bot to answer correctly based on facts. Remember to re-deploy after your changes.
