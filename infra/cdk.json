@@ -97,6 +97,8 @@
         "@aws-cdk/aws-lambda:useCdkManagedLogGroup": true,
         "knowledgebase": "GQGGWLBOKQ",
         "llm_model": "apac.amazon.nova-lite-v1:0",
-        "secret_name": "smallest_key"
+        "secret_name": "smallest_key",
+        "nova_sonic_model": "amazon.nova-2-5-sonic",
+        "nova_sonic_region": "us-east-1"
     }
 }

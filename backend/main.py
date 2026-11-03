@@ -3,27 +3,28 @@
 
 import os
 import asyncio
-import re
-import json
-import sys
-from datetime import datetime
 from loguru import logger
 from dotenv import load_dotenv
 import boto3
-import aiohttp
 import uvicorn
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from contextlib import asynccontextmanager
 from pipecat.audio.vad.silero import SileroVADAnalyzer, VADParams
 from pipecat.processors.audio.vad_processor import VADProcessor
-from pipecat.frames.frames import TTSSpeakFrame
+from pipecat.frames.frames import (
+    Frame,
+    InterruptionFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMRunFrame,
+    LLMTextFrame,
+    TTSSpeakFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineParams, PipelineTask
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
-from pipecat.processors.text_transformer import StatelessTextTransformer
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.turns.user_start.transcription_user_turn_start_strategy import TranscriptionUserTurnStartStrategy
 from pipecat.transports.websocket.fastapi import (
@@ -31,22 +32,16 @@ from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketTransport,
 )
 from pipecat.transcriptions.language import Language
-from pipecat.services.aws.llm import AWSBedrockLLMService
 from pipecat.services.aws.tts import AWSPollyTTSService
 from pipecat.services.aws.stt import AWSTranscribeSTTService
-from pipecat.frames.frames import Frame, LLMRunFrame, TextFrame, LLMTextFrame, LLMFullResponseStartFrame, LLMFullResponseEndFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.frameworks.strands_agents import StrandsAgentsProcessor
 from pipecat.services.llm_service import FunctionCallParams
-from pipecat.adapters.schemas.function_schema import FunctionSchema
-from pipecat.adapters.schemas.tools_schema import ToolsSchema
-from mcp.client.session_group import StreamableHttpParameters
-from pipecat.services.elevenlabs.stt import ElevenLabsRealtimeSTTService, ElevenLabsSTTService
-from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from strands import Agent, tool
-from strands.experimental.hooks import BeforeToolInvocationEvent
-from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService, Params, AudioConfig, AWSNovaSonicLLMSettings
-from pipecat.services.smallest.stt import SmallestSTTService, SmallestSTTSettings
+from strands.hooks import BeforeToolCallEvent
+from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService, AudioConfig
+from pipecat.services.smallest.stt import SmallestSTTService
 from pipecat.services.smallest.tts import SmallestTTSService, language_to_smallest_tts_language
 from pipecat.observers.loggers.llm_log_observer import LLMLogObserver
 from functools import wraps
@@ -54,7 +49,7 @@ import inspect
 
 from JsonSerializer import JsonSerializer
 from utils import validate_websocket_auth, update_credentials
-from usecase import system_prompt, get_tools
+from usecase import build_system_prompt, get_tools
 
 load_dotenv(override=True)
 USER_POOL_ID =  os.environ["USER_POOL_ID"]
@@ -62,7 +57,17 @@ APP_CLIENT_ID =  os.environ["APP_CLIENT_ID"]
 REGION = os.environ["AWS_DEFAULT_REGION"]
 LLM_MODEL = os.environ["LLM_MODEL"]
 
+# Nova 2.5 Sonic is available in us-east-1, us-west-2, eu-north-1 and ap-northeast-1.
+NOVA_SONIC_MODEL = os.getenv("NOVA_SONIC_MODEL", "amazon.nova-2-5-sonic")
+NOVA_SONIC_REGION = os.getenv("NOVA_SONIC_REGION", "us-east-1")
+
 SAMPLE_RATE = 16000
+
+PIPELINES = ("transcribe-polly", "smallest", "novasonic")
+
+# WebSocket close codes (application range 4000-4999) surfaced to the frontend.
+WS_CLOSE_BAD_REQUEST = 4400
+WS_CLOSE_UNAVAILABLE = 4503
 
 LANGUAGE_GREETINGS = {
     'english': "Hello! How can I help you today?",
@@ -79,8 +84,44 @@ LANGUAGE_GREETINGS = {
     'assamese': "নমস্কাৰ! আজি মই আপোনাক কেনেকৈ সহায় কৰিব পাৰোঁ?",
 }
 
+# Nova Sonic voices per language. The first entry is the default.
+# See https://docs.aws.amazon.com/nova/latest/nova2-userguide/sonic-language-support.html
+NOVA_SONIC_VOICES = {
+    'english': ['kiara', 'arjun', 'tiffany', 'matthew', 'amy', 'olivia'],
+    'hindi': ['kiara', 'arjun', 'tiffany', 'matthew'],
+}
+NOVA_SONIC_MALE_VOICES = {'arjun', 'matthew'}
+
 secrets_client = boto3.client(service_name='secretsmanager',region_name=os.getenv('AWS_DEFAULT_REGION'))
-SMALLEST_API_KEY = secrets_client.get_secret_value(SecretId=os.environ["SMALLEST_API_KEY"])['SecretString']
+_smallest_api_key = None
+
+
+class PipelineUnavailableError(Exception):
+    """Raised when the requested pipeline cannot be started (e.g. missing third-party API key)."""
+
+
+def get_smallest_api_key() -> str | None:
+    """
+    Lazily loads the Smallest.ai API key from Secrets Manager. Returns None when it is not
+    configured, so the rest of the app keeps working without it. Only a successful lookup
+    is cached, so a secret added later is picked up without a restart.
+    """
+    global _smallest_api_key
+    if _smallest_api_key:
+        return _smallest_api_key
+
+    secret_id = os.getenv("SMALLEST_API_KEY")
+    if not secret_id:
+        logger.warning("SMALLEST_API_KEY is not set; the Smallest.ai pipeline is disabled.")
+        return None
+
+    try:
+        _smallest_api_key = secrets_client.get_secret_value(SecretId=secret_id)['SecretString']
+    except Exception as e:
+        logger.warning(f"Could not load the Smallest.ai API key from Secrets Manager; the Smallest.ai pipeline is disabled: {e}")
+        return None
+
+    return _smallest_api_key
 
 def map_language_string_to_enum(language: str) -> Language:
     language_map = {
@@ -97,9 +138,9 @@ def map_language_string_to_enum(language: str) -> Language:
         'punjabi': Language.PA,
         'assamese': Language.AS
     }
-    
+
     mapped_language = language_map.get(language, Language.EN)
-    
+
     logger.info(f"Mapped language '{language}' to {mapped_language}")
     return mapped_language
 
@@ -119,47 +160,52 @@ def get_voice_id_for_service(service_name: str, language: Language) -> str:
             Language.TA: 'nithya',     # Tamil - fallback to Hindi,
             Language.ML: 'harish'
         },
-        'novasonic': {
-            Language.EN: 'tiffany',  # English (US) - Neural voice
-            Language.HI: 'kiara',     # Hindi (India) - Neural voice
-        },
     }
-    
+
     service_voice_map = VOICE_MAPS.get(service_name.lower(), {})
     voice_id = service_voice_map.get(language, service_voice_map.get(Language.EN))
-    
+
     logger.info(f"Selected voice '{voice_id}' for service '{service_name}' with language '{language}'")
     return voice_id
 
+def resolve_nova_sonic_voice(language: str, voice: str | None) -> str:
+    """Returns the requested Nova Sonic voice if it is valid for the language, else the language default."""
+    voices = NOVA_SONIC_VOICES.get(language, NOVA_SONIC_VOICES['english'])
+    if voice in voices:
+        return voice
+    if voice:
+        logger.warning(f"Voice '{voice}' is not supported for '{language}' on Nova Sonic; using '{voices[0]}'")
+    return voices[0]
+
 def create_strands_tools(tools) -> list:
     strands_tools = []
-    
+
     for curr_tool in tools:
         @tool
         @wraps(curr_tool)
         async def strands_wrapper(*args, _method=curr_tool, **kwargs):
             return await _method(*args, **kwargs)
-        
+
         strands_wrapper.__name__ = curr_tool.__name__
         strands_wrapper.__doc__ = curr_tool.__doc__
         strands_wrapper.__annotations__ = {
-            k: v for k, v in curr_tool.__annotations__.items() 
+            k: v for k, v in curr_tool.__annotations__.items()
             if k != 'return'
         }
-        
+
         strands_tools.append(strands_wrapper)
-    
+
     return strands_tools
 
 
 def create_pipecat_tools(tools) -> list:
     pipecat_tools = []
-    
+
     for tool in tools:
         sig = inspect.signature(tool)
         param_names = [p.name for p in sig.parameters.values()]
         param_str = ', '.join(param_names)
-        
+
         wrapper_code = f'''
 async def {tool.__name__}(params: FunctionCallParams, {param_str}):
     """{tool.__doc__ or ''}"""
@@ -169,59 +215,100 @@ async def {tool.__name__}(params: FunctionCallParams, {param_str}):
         local_ns = {'FunctionCallParams': FunctionCallParams, '_method': tool}
         exec(wrapper_code, local_ns)
         pipecat_wrapper = local_ns[tool.__name__]
-        
+
         original_annotations = {
-            k: v for k, v in tool.__annotations__.items() 
+            k: v for k, v in tool.__annotations__.items()
             if k != 'return'
         }
         pipecat_wrapper.__annotations__ = {
             'params': FunctionCallParams,
             **original_annotations
         }
-        
+
         pipecat_tools.append(pipecat_wrapper)
-    
+
     return pipecat_tools
 
-class TextTransformer(FrameProcessor):    
+class ThinkingTagFilter(FrameProcessor):
+    """
+    Streams LLM text straight through to TTS while dropping <thinking>...</thinking> blocks.
+
+    Tags can be split across streamed chunks, so a possible partial tag at the end of a chunk
+    is held back until the next chunk arrives. A missing closing tag drops everything after
+    <thinking>; a stray closing tag is removed.
+    """
+    OPEN_TAG = "<thinking>"
+    CLOSE_TAG = "</thinking>"
+
     def __init__(self):
         super().__init__()
-        self.response = ''
-        self.muted = False
+        self._reset()
 
-    def clean_thinking_tags(self, text: str) -> str:
-        pattern = r'<thinking>(?:[^<]|<(?!thinking>))*?</thinking>'
-        prev_text = None
-        cleaned_text = text
-        
-        while prev_text != cleaned_text:
-            prev_text = cleaned_text
-            cleaned_text = re.sub(pattern, '', cleaned_text, flags=re.DOTALL | re.IGNORECASE)
-        
-        # Handle malformed thinking tags (missing closing tags)
-        cleaned_text = re.sub(r'<thinking>(?:[^<]|<(?!thinking>))*?(?=<thinking>|$)', '', cleaned_text, flags=re.DOTALL | re.IGNORECASE)
-        
-        # Handle malformed thinking tags (missing opening tags)
-        cleaned_text = re.sub(r'</thinking>', '', cleaned_text, flags=re.IGNORECASE)
-        
-        return cleaned_text.strip()
+    def _reset(self):
+        self._buffer = ""
+        self._in_thinking = False
+
+    @staticmethod
+    def _partial_tag_suffix_len(text: str, tags) -> int:
+        """Length of the longest suffix of text that is a proper prefix of any tag."""
+        longest = 0
+        for tag in tags:
+            for size in range(min(len(tag) - 1, len(text)), 0, -1):
+                if text.endswith(tag[:size]):
+                    longest = max(longest, size)
+                    break
+        return longest
+
+    def _filter(self, text: str) -> str:
+        self._buffer += text
+        output = []
+
+        while self._buffer:
+            lower = self._buffer.lower()
+            if self._in_thinking:
+                end = lower.find(self.CLOSE_TAG)
+                if end == -1:
+                    keep = self._partial_tag_suffix_len(lower, [self.CLOSE_TAG])
+                    self._buffer = self._buffer[len(self._buffer) - keep:] if keep else ""
+                    break
+                self._buffer = self._buffer[end + len(self.CLOSE_TAG):]
+                self._in_thinking = False
+                continue
+
+            open_idx = lower.find(self.OPEN_TAG)
+            close_idx = lower.find(self.CLOSE_TAG)
+            matches = [(i, tag) for i, tag in ((open_idx, self.OPEN_TAG), (close_idx, self.CLOSE_TAG)) if i != -1]
+            if matches:
+                idx, tag = min(matches)
+                output.append(self._buffer[:idx])
+                self._buffer = self._buffer[idx + len(tag):]
+                self._in_thinking = tag == self.OPEN_TAG
+                continue
+
+            keep = self._partial_tag_suffix_len(lower, [self.OPEN_TAG, self.CLOSE_TAG])
+            output.append(self._buffer[:len(self._buffer) - keep])
+            self._buffer = self._buffer[len(self._buffer) - keep:] if keep else ""
+            break
+
+        return "".join(output)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
 
-        if isinstance(frame, LLMFullResponseStartFrame):
-            self.response = ''
-
-        elif isinstance(frame, LLMFullResponseEndFrame):
-            cleaned_response = self.clean_thinking_tags(self.response)
-            logger.debug(f"Original response: {self.response}")
-            logger.debug(f"Cleaned response: {cleaned_response}")
-
-            await self.push_frame(LLMTextFrame(text=cleaned_response), direction)
+        if isinstance(frame, (LLMFullResponseStartFrame, InterruptionFrame)):
+            self._reset()
 
         elif isinstance(frame, LLMTextFrame):
-            self.response += frame.text
+            text = self._filter(frame.text)
+            if text:
+                await self.push_frame(LLMTextFrame(text=text), direction)
             return
+
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            # Whatever is left is plain text that only looked like the start of a tag.
+            if self._buffer and not self._in_thinking:
+                await self.push_frame(LLMTextFrame(text=self._buffer), direction)
+            self._reset()
 
         await self.push_frame(frame, direction)
 
@@ -231,90 +318,87 @@ async def create_stt_tts_services(pipeline, language):
     voice_id = get_voice_id_for_service(pipeline, language)
 
     if pipeline.lower() == "transcribe-polly":
+        # Credentials come from the environment / default AWS credential chain (ECS task role).
         stt = AWSTranscribeSTTService(
-            secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
-            access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
-            session_token=os.getenv("AWS_SESSION_TOKEN"),
             region=REGION,
-            language=language,
-            sample_rate=SAMPLE_RATE
+            sample_rate=SAMPLE_RATE,
+            settings=AWSTranscribeSTTService.Settings(language=language),
         )
         tts = AWSPollyTTSService(
-            secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
-            access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
-            session_token=os.getenv("AWS_SESSION_TOKEN"),
             region=REGION,
-            voice_id=voice_id,
             sample_rate=SAMPLE_RATE,
-            params=AWSPollyTTSService.InputParams(
+            settings=AWSPollyTTSService.Settings(
+                voice=voice_id,
+                language=language,
                 engine="neural",
-                language=language
-            )
+            ),
         )
 
     elif pipeline.lower() == "smallest":
+        api_key = get_smallest_api_key()
+        if not api_key:
+            raise PipelineUnavailableError("Smallest.ai is not configured on the server. Choose another pipeline.")
 
-        smallest_language = language_to_smallest_tts_language(language)
+        if not language_to_smallest_tts_language(language):
+            logger.warning(f"Language {language} not supported by Smallest, defaulting to English")
+            language = Language.EN
 
-        if not smallest_language:
-            logger.warning(f"Language {language} not supported by Smallest, defaulting to 'en'")
-            smallest_language = "en"
-        smallest_settings = SmallestSTTSettings()
-        smallest_settings.language = smallest_language
-        smallest_settings.numerals = "auto"
-
-        print("DEBUG LOG: SMALLEST LANGUAGE")
         stt = SmallestSTTService(
-            api_key=SMALLEST_API_KEY,
-            language=smallest_language,
-            settings=smallest_settings,
-            sample_rate=SAMPLE_RATE
+            api_key=api_key,
+            sample_rate=SAMPLE_RATE,
+            settings=SmallestSTTService.Settings(
+                language=language,
+                numerals="auto",
+            ),
         )
         tts = SmallestTTSService(
-            api_key=SMALLEST_API_KEY,
+            api_key=api_key,
+            sample_rate=SAMPLE_RATE,
             settings=SmallestTTSService.Settings(
                 language=language,
                 voice=voice_id,
-                speed=0.9
+                speed=0.9,
             ),
-            sample_rate= SAMPLE_RATE
         )
-      
+
     else:
-        raise ValueError(f"Unsupported pipeline vendor:")
+        raise ValueError(f"Unsupported pipeline vendor: {pipeline}")
 
     return (stt, tts)
 
 class ToolCallInterceptor(FrameProcessor):
-    def __init__(self, agent, context_aggregator):
+    """Speaks the tool's `waiting_message` argument while a long-running tool executes."""
+
+    def __init__(self, agent):
         super().__init__()
-        self.context_aggregator = context_aggregator
         self.agent = agent
-        agent.hooks.add_callback(BeforeToolInvocationEvent, self.my_callback)
+        agent.hooks.add_callback(BeforeToolCallEvent, self.my_callback)
 
-    def my_callback(self, event: BeforeToolInvocationEvent) -> None:
-        logger.info(f"Custom callback triggered for tool")
-
-        tool_input = event.tool_use.get("input", {})        
+    def my_callback(self, event: BeforeToolCallEvent) -> None:
+        tool_input = event.tool_use.get("input", {})
         waiting_message = tool_input.get("waiting_message")
-        
+
         if waiting_message:
             asyncio.create_task(self.send_message(waiting_message))
         else:
-            logger.warning(f"No waiting_message found in tool input")
-        
+            logger.debug(f"No waiting_message for tool '{event.tool_use.get('name')}'")
+
     async def send_message(self, message: str):
-        await self.push_frame(LLMFullResponseStartFrame())
-        await self.push_frame(LLMTextFrame(text=message))
-        await self.push_frame(LLMFullResponseEndFrame())
+        # TTSSpeakFrame is spoken as its own utterance immediately, even in the middle of
+        # a streamed LLM response.
+        await self.push_frame(TTSSpeakFrame(message))
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         await self.push_frame(frame, direction)
 
-async def run_bot(websocket_client, pipeline, language):
+async def run_bot(websocket_client, pipeline, language, voice=None):
     update_credentials()
-    
+
+    # Created first so a missing API key is reported before any transport is set up.
+    if pipeline != 'novasonic':
+        stt, tts = await create_stt_tts_services(pipeline, language)
+
     transport = FastAPIWebsocketTransport(
         websocket=websocket_client,
         params=FastAPIWebsocketParams(
@@ -332,23 +416,25 @@ async def run_bot(websocket_client, pipeline, language):
     )))
 
     if pipeline == 'novasonic':
-        audio_config = AudioConfig()
-        audio_config.input_sample_rate = SAMPLE_RATE
-        audio_config.output_sample_rate = SAMPLE_RATE
-
-        nova_sonic_settings = AWSNovaSonicLLMSettings()
-        nova_sonic_settings.system_instruction = system_prompt
-        nova_sonic_settings.voice = "kiara"
-        nova_sonic_settings.endpointing_sensitivity = "MEDIUM"
-        
+        nova_voice = resolve_nova_sonic_voice(language, voice)
+        system_prompt = build_system_prompt("male" if nova_voice in NOVA_SONIC_MALE_VOICES else "female")
+        logger.info(f"Nova Sonic model '{NOVA_SONIC_MODEL}' in {NOVA_SONIC_REGION} with voice '{nova_voice}'")
 
         llm = AWSNovaSonicLLMService(
             secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
             access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
             session_token=os.getenv("AWS_SESSION_TOKEN"),
-            region="us-east-1",
-            settings=nova_sonic_settings,
-            audio_config = audio_config,
+            region=NOVA_SONIC_REGION,
+            settings=AWSNovaSonicLLMService.Settings(
+                model=NOVA_SONIC_MODEL,
+                voice=nova_voice,
+                system_instruction=system_prompt,
+                endpointing_sensitivity="MEDIUM",
+            ),
+            audio_config=AudioConfig(
+                input_sample_rate=SAMPLE_RATE,
+                output_sample_rate=SAMPLE_RATE,
+            ),
         )
 
         tools = create_pipecat_tools(get_tools())
@@ -383,23 +469,21 @@ async def run_bot(websocket_client, pipeline, language):
                 context_aggregator.assistant(),
             ]
         )
-    
+
     else:
-        stt, tts = await create_stt_tts_services(pipeline, language)
-        
         agent = Agent(
-            system_prompt=system_prompt,
+            system_prompt=build_system_prompt(),
             model=LLM_MODEL,
             tools=create_strands_tools(get_tools())
         )
-        
+
         context = LLMContext(
             messages=[
                 {"role": "user", "content": "Hello !"}
             ]
         )
         context_aggregator = LLMContextAggregatorPair(context)
-        
+
         task_pipeline = Pipeline(
             [
                 transport.input(),
@@ -407,8 +491,8 @@ async def run_bot(websocket_client, pipeline, language):
                 stt,
                 context_aggregator.user(),
                 StrandsAgentsProcessor(agent),
-                TextTransformer(),
-                ToolCallInterceptor(agent, context_aggregator),
+                ThinkingTagFilter(),
+                ToolCallInterceptor(agent),
                 tts,
                 transport.output(),
                 context_aggregator.assistant(),
@@ -428,7 +512,7 @@ async def run_bot(websocket_client, pipeline, language):
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
-        logger.info(f"Nova sonic Client connected - waiting for user to speak")
+        logger.info(f"Client connected to '{pipeline}' pipeline")
         greeting = LANGUAGE_GREETINGS.get(language, LANGUAGE_GREETINGS['english'])
         await task.queue_frames([LLMRunFrame() if pipeline == 'novasonic' else TTSSpeakFrame(greeting)])
 
@@ -444,8 +528,8 @@ async def run_bot(websocket_client, pipeline, language):
 
     @task.event_handler("on_pipeline_error")
     async def on_pipeline_error(task, frame):
-        logger.error("INSIDE PIPELINE ERROR CALLBACK")
-        
+        logger.error(f"Pipeline error: {frame}")
+
     runner = PipelineRunner(handle_sigint=False, force_gc=True)
     await runner.run(task)
     logger.info("After RUN TASK: Pipeline completed")
@@ -473,11 +557,21 @@ async def websocket_endpoint(websocket: WebSocket):
 
     await websocket.accept()
     logger.info(f"WebSocket connection accepted")
-    
+
+    pipeline = websocket.query_params.get("pipeline")
+    language = websocket.query_params.get("language") or "english"
+    voice = websocket.query_params.get("voice")
+
+    if pipeline not in PIPELINES or language not in LANGUAGE_GREETINGS:
+        logger.error(f"Rejected connection with pipeline={pipeline!r} language={language!r}")
+        await websocket.close(code=WS_CLOSE_BAD_REQUEST, reason="Unsupported pipeline or language.")
+        return
+
     try:
-        pipeline = websocket.query_params.get("pipeline")
-        language = websocket.query_params.get("language")
-        await run_bot(websocket, pipeline, language)
+        await run_bot(websocket, pipeline, language, voice)
+    except PipelineUnavailableError as e:
+        logger.warning(f"Pipeline '{pipeline}' unavailable: {e}")
+        await websocket.close(code=WS_CLOSE_UNAVAILABLE, reason=str(e))
     except Exception as e:
         logger.exception(f"CRITICAL: Exception in run_bot: {e}", exc_info=True)
         try:

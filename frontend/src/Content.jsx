@@ -36,9 +36,49 @@ const PIPELINES = [
         languages: [
             { value: 'english', label: 'English' },
             { value: 'hindi', label: 'Hindi' },
-        ]
+        ],
+        // Must match NOVA_SONIC_VOICES in backend/main.py. The first voice is the default.
+        voices: {
+            english: [
+                { value: 'kiara', label: 'Kiara (female, Indian English)' },
+                { value: 'arjun', label: 'Arjun (male, Indian English)' },
+                { value: 'tiffany', label: 'Tiffany (female, US English)' },
+                { value: 'matthew', label: 'Matthew (male, US English)' },
+                { value: 'amy', label: 'Amy (female, British English)' },
+                { value: 'olivia', label: 'Olivia (female, Australian English)' },
+            ],
+            hindi: [
+                { value: 'kiara', label: 'Kiara (female)' },
+                { value: 'arjun', label: 'Arjun (male)' },
+                { value: 'tiffany', label: 'Tiffany (female, multilingual)' },
+                { value: 'matthew', label: 'Matthew (male, multilingual)' },
+            ],
+        }
     }
 ];
+
+const DEFAULT_SETTINGS = {
+    pipeline: PIPELINES[0].value,
+    language: PIPELINES[0].languages[0].value,
+    voice: null
+};
+
+const getPipeline = (value) => PIPELINES.find(pipeline => pipeline.value === value);
+
+const getVoices = (pipelineValue, language) => getPipeline(pipelineValue)?.voices?.[language] ?? [];
+
+// Keeps language and voice valid for the selected pipeline (also repairs stale saved settings).
+const normalizeSettings = (settings) => {
+    const pipeline = getPipeline(settings?.pipeline) ?? PIPELINES[0];
+    const language = pipeline.languages.some(l => l.value === settings?.language)
+        ? settings.language
+        : pipeline.languages[0].value;
+    const voices = getVoices(pipeline.value, language);
+    const voice = voices.length === 0
+        ? null
+        : (voices.some(v => v.value === settings?.voice) ? settings.voice : voices[0].value);
+    return { pipeline: pipeline.value, language, voice };
+};
 
 function Content({ signOut, user, apiUrl }) {
     const [headerVisible, setHeaderVisible] = useState(true);
@@ -48,15 +88,12 @@ function Content({ signOut, user, apiUrl }) {
         const savedSettings = localStorage.getItem('settings');
         if (savedSettings) {
             try {
-                return JSON.parse(savedSettings);
+                return normalizeSettings(JSON.parse(savedSettings));
             } catch (error) {
                 console.error('Error loading settings from localStorage:', error);
             }
         }
-        return {
-            pipeline: PIPELINES[0].value,
-            language: PIPELINES[0].languages[0].value
-        };
+        return normalizeSettings(DEFAULT_SETTINGS);
     });
 
     const wsRef = useRef(null);
@@ -78,7 +115,15 @@ function Content({ signOut, user, apiUrl }) {
 
         console.log('Connecting ', apiUrl)
         const token = (await fetchAuthSession()).tokens.idToken.toString();
-        wsRef.current = new WebSocket(`${apiUrl}?token=${token}&pipeline=${settings.pipeline}&language=${settings.language}`);
+        const params = new URLSearchParams({
+            token,
+            pipeline: settings.pipeline,
+            language: settings.language
+        });
+        if (settings.voice) {
+            params.set('voice', settings.voice);
+        }
+        wsRef.current = new WebSocket(`${apiUrl}?${params.toString()}`);
 
         wsRef.current.onopen = async () => {
             initAudio(onAudioCapture);
@@ -157,6 +202,10 @@ function Content({ signOut, user, apiUrl }) {
 
         wsRef.current.onclose = (event) => {
             console.log('WebSocket closed:', event);
+            // 4000-4999 are application close codes from the backend, e.g. a pipeline that isn't configured.
+            if (event.code >= 4000 && event.code < 5000 && event.reason) {
+                alert(event.reason);
+            }
             setEngaged(false);
         };
     };
@@ -251,7 +300,7 @@ function Content({ signOut, user, apiUrl }) {
                             <Form.Label>Pipeline</Form.Label>
                             <Form.Select
                                 value={settings.pipeline}
-                                onChange={(e) => setSettings(prev => ({
+                                onChange={(e) => setSettings(prev => normalizeSettings({
                                     ...prev,
                                     pipeline: e.target.value
                                 }))}
@@ -268,18 +317,37 @@ function Content({ signOut, user, apiUrl }) {
                             <Form.Label>Language</Form.Label>
                             <Form.Select
                                 value={settings.language}
-                                onChange={(e) => setSettings(prev => ({
+                                onChange={(e) => setSettings(prev => normalizeSettings({
                                     ...prev,
                                     language: e.target.value
                                 }))}
                             >
-                                {PIPELINES.find(pipeline => pipeline.value === settings.pipeline).languages.map(language => (
+                                {getPipeline(settings.pipeline).languages.map(language => (
                                     <option key={language.value} value={language.value}>
                                         {language.label}
                                     </option>
                                 ))}
                             </Form.Select>
                         </Form.Group>
+
+                        {getVoices(settings.pipeline, settings.language).length > 0 && (
+                            <Form.Group className="mb-3">
+                                <Form.Label>Voice</Form.Label>
+                                <Form.Select
+                                    value={settings.voice ?? ''}
+                                    onChange={(e) => setSettings(prev => normalizeSettings({
+                                        ...prev,
+                                        voice: e.target.value
+                                    }))}
+                                >
+                                    {getVoices(settings.pipeline, settings.language).map(voice => (
+                                        <option key={voice.value} value={voice.value}>
+                                            {voice.label}
+                                        </option>
+                                    ))}
+                                </Form.Select>
+                            </Form.Group>
+                        )}
                     </Form>
                 </Modal.Body>
             </Modal>

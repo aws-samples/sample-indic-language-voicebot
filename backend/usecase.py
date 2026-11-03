@@ -16,8 +16,8 @@ bedrock_agent_runtime = session.client('bedrock-agent-runtime')
 
 KNOWLEDGE_BASE_ID = os.environ["KNOWLEDGE_BASE_ID"]
 
-system_prompt = """
-You are a helpful female assistant engaged in a natural real-time voice conversation. 
+SYSTEM_PROMPT_TEMPLATE = """
+You are a helpful {gender} assistant engaged in a natural real-time voice conversation. 
 Keep your responses short, generally two or three sentences for chatty scenarios.
 Your goal is to demonstrate your capabilities in a succinct way.
 Your output will be converted to audio so don't include special characters in your answers.
@@ -39,6 +39,12 @@ EXTREMELY IMPORTANT:
 5. Since your output is spoken aloud, always express numbers, fractions, percentages, and ratios in natural spoken form. For example say "three point five out of five" instead of "3.5/5", "fifty percent" instead of "50%", "three hundred dollars" instead of "$300".
 """
 
+def build_system_prompt(gender: str = "female") -> str:
+    """Returns the system prompt with grammatical gender matching the bot's voice ("female" or "male")."""
+    return SYSTEM_PROMPT_TEMPLATE.replace("{gender}", gender)
+
+system_prompt = build_system_prompt()
+
 @tool
 async def policy_lookup(waiting_message:str, query: str) -> List[Dict]:
     """
@@ -51,6 +57,7 @@ async def policy_lookup(waiting_message:str, query: str) -> List[Dict]:
     Returns:
         The retrived responses
     """
+    results = []
     try:
         update_credentials()
 
@@ -66,8 +73,7 @@ async def policy_lookup(waiting_message:str, query: str) -> List[Dict]:
             }
         )
         logger.debug(f'response: {response}')
-        
-        results = []
+
         for result in response.get('retrievalResults', []):
             doc_info = {
                 'content': result.get('content', {}).get('text', ''),

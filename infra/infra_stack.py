@@ -35,7 +35,10 @@ class InfraStack(Stack):
         
         knowledgebase = self.node.try_get_context("knowledgebase")
         llm_model = self.node.try_get_context("llm_model")
+        # Optional: without a Smallest.ai secret the Smallest pipeline is simply unavailable.
         secret_name = self.node.try_get_context("secret_name")
+        nova_sonic_model = self.node.try_get_context("nova_sonic_model") or "amazon.nova-2-5-sonic"
+        nova_sonic_region = self.node.try_get_context("nova_sonic_region") or "us-east-1"
 
         vpc = ec2.Vpc(
             self,
@@ -174,8 +177,20 @@ class InfraStack(Stack):
             )
         )
 
-        secret = secretsmanager.Secret.from_secret_name_v2(self, "VoicebotSecret", secret_name)
-        secret.grant_read(task_definition.task_role)
+        container_environment = {
+            "USER_POOL_ID": user_pool.user_pool_id,
+            "APP_CLIENT_ID": user_pool_client.user_pool_client_id,
+            "KNOWLEDGE_BASE_ID": knowledgebase,
+            "AWS_DEFAULT_REGION": region,
+            "LLM_MODEL": llm_model,
+            "NOVA_SONIC_MODEL": nova_sonic_model,
+            "NOVA_SONIC_REGION": nova_sonic_region,
+        }
+
+        if secret_name:
+            secret = secretsmanager.Secret.from_secret_name_v2(self, "VoicebotSecret", secret_name)
+            secret.grant_read(task_definition.task_role)
+            container_environment["SMALLEST_API_KEY"] = secret.secret_arn
 
         # CloudWatch Log Group for ECS container logs
         log_group = logs.LogGroup(
@@ -206,14 +221,7 @@ class InfraStack(Stack):
             port_mappings=[
                 ecs.PortMapping(container_port=8080)
             ],
-            environment={
-                "USER_POOL_ID": user_pool.user_pool_id,
-                "APP_CLIENT_ID": user_pool_client.user_pool_client_id,
-                "KNOWLEDGE_BASE_ID": knowledgebase,
-                "AWS_DEFAULT_REGION": region,
-                "LLM_MODEL": llm_model,
-                "SMALLEST_API_KEY": secret.secret_arn
-            },
+            environment=container_environment,
             logging=ecs.LogDrivers.aws_logs(
                 stream_prefix="voicebot",
                 log_group=log_group

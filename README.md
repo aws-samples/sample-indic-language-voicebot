@@ -44,7 +44,7 @@ __Key Features:__
 - Development machine with above tools installed or optionally create a new Ubuntu EC2 machine and install above tools
 
 ### Other Requirements
-- **Smallest.ai API Key** (alternative to AWS STT/TTS)
+- **Smallest.ai API Key** (optional, alternative to AWS STT/TTS). Without it, the Smallest.ai pipeline is unavailable and the others work normally.
 
 ## Setting up
 - In your AWS account, create a Bedrock knowledgebase and a secret in the Secret manager.
@@ -57,7 +57,7 @@ aws secretsmanager create-secret \
     --region ap-south-1
 ```
 - Clone this repo to an Ubuntu machine.
-- Update the infra/cdk.json with the knowledgebase ID and secret name.
+- Update the infra/cdk.json with the knowledgebase ID and secret name. Remove `secret_name` if you are not using Smallest.ai. Optionally set `nova_sonic_model` and `nova_sonic_region` (Nova 2.5 Sonic is available in us-east-1, us-west-2, eu-north-1 and ap-northeast-1).
 - Install frontend dependencies and deploy the infrastructure.
     ```
     # Install frontend dependencies

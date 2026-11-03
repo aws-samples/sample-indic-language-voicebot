@@ -3,32 +3,13 @@
 
 FROM python:3.12-slim
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    git \
+# Build tools for Python packages that compile native extensions (e.g. fasttext)
+RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     python3-dev \
-    swig \
-    wget \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies
-RUN pip install setuptools wheel
-
-# Install pjsua2
-WORKDIR /tmp
-RUN git clone https://github.com/pjsip/pjproject.git \
-    && cd pjproject \
-    && sed -i 's/-svn//' version.mak \
-    && sed -i 's/PJ_VERSION_SUFFIX := -dev/PJ_VERSION_SUFFIX := dev/' version.mak \
-    && export CFLAGS="-fPIC" \
-    && ./configure --prefix=/usr --enable-shared \
-    && make dep \
-    && make \
-    && make install \
-    && cd pjsip-apps/src/swig/python \
-    && make \
-    && make install
+RUN pip install --no-cache-dir setuptools wheel
 
 WORKDIR /app
 
@@ -39,8 +20,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application code
 COPY . .
 
-# Expose the ports the app runs on
-EXPOSE 5060
+# Expose the port the app runs on
 EXPOSE 8080
 
 # Command to run the application with unbuffered output
