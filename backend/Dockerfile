@@ -18,8 +18,13 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Create an unprivileged user to run the app (avoids running the container as root)
+RUN useradd --create-home --uid 1000 appuser
+
 # Copy application code
-COPY . .
+COPY --chown=appuser:appuser . .
+
+USER appuser
 
 # Expose the port the app runs on
 EXPOSE 8080
