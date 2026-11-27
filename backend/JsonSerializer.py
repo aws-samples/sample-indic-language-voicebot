@@ -2,45 +2,36 @@
 # SPDX-License-Identifier: MIT-0
 
 """
-Base64 Audio Serializer for WebSocket Communication
+Audio Serializer for WebSocket Communication
 
-This module provides a serializer for handling base64-encoded audio data over WebSocket connections.
-It supports bidirectional conversion between raw PCM audio data and base64-encoded format, with
-optional resampling capabilities.
+This module provides a serializer for audio over WebSocket connections.
+Audio is exchanged as binary frames of raw PCM16; control events are JSON text frames.
 
 The serializer is designed to work with the Pipecat audio processing pipeline and handles:
-- Serialization of outgoing audio frames to base64
-- Deserialization of incoming base64 data to audio frames
+- Serialization of outgoing audio frames to binary PCM
+- Deserialization of incoming binary PCM (or legacy base64 JSON) to audio frames
 - Special handling for interruption events
 """
 
-import os
 import base64
 import json
-from typing import Optional
-from pydantic import BaseModel
 from loguru import logger
-import numpy as np
-import boto3
-from dotenv import load_dotenv
 
 from pipecat.frames.frames import (
     AudioRawFrame,
     Frame,
     InputAudioRawFrame,
     InterruptionFrame,
-    StartFrame,
 )
 from pipecat.serializers.base_serializer import FrameSerializer
 
-load_dotenv(override=True)
 
 class MessageType:
     """
     Message type constants for WebSocket communication.
     
     Attributes:
-        MEDIA (str): Message containing audio data (base64-encoded PCM)
+        MEDIA (str): Legacy JSON message containing base64-encoded PCM audio
         USER_TRANSCRIPT (str): Message containing transcribed user speech
         BOT_TRANSCRIPT (str): Message containing bot response text
         INTERRUPTION (str): Message signaling an interruption event
@@ -51,90 +42,68 @@ class MessageType:
     INTERRUPTION = "interruption"
 
 class JsonSerializer(FrameSerializer):
+    """
+    Audio travels as binary WebSocket frames of raw little-endian PCM16 mono (no base64, ~33%
+    smaller). Control events such as interruptions are JSON text frames. Incoming JSON
+    `media` messages with base64 audio are still accepted for older clients.
+    """
 
     def __init__(self, sample_rate: int):
         super().__init__()
         self._sample_rate = sample_rate
 
-    async def serialize(self, frame: Frame) -> str | None:
+    async def serialize(self, frame: Frame) -> str | bytes | None:
         """
-        Convert a Pipecat frame into a JSON-formatted string for WebSocket transmission.
-        
-        Handles two main frame types:
-        1. AudioRawFrame: Converts raw PCM audio data to base64 and wraps in JSON
-        2. StartInterruptionFrame: Creates an interruption event message
-        
-        Args:
-            frame (Frame): The frame to serialize. Can be AudioRawFrame, 
-                          StartInterruptionFrame, or other frame types.
-        
+        Convert a Pipecat frame into a WebSocket payload.
+
         Returns:
-            str | None: JSON string containing the serialized frame data, or None if
-                       the frame type is not handled or an error occurs.
+            bytes for audio (sent as a binary frame), a JSON string for interruption events,
+            or None for frames that are not sent to the client.
         """
         try:
             if isinstance(frame, AudioRawFrame):
-                # Encode raw PCM audio bytes to base64 for JSON-safe transmission
-                audio_base64 = base64.b64encode(frame.audio).decode('utf-8')
-                return json.dumps({
-                    "event": MessageType.MEDIA,
-                    "data": audio_base64
-                })
+                return bytes(frame.audio)
 
             elif isinstance(frame, InterruptionFrame):
                 return json.dumps({
                     "event": MessageType.INTERRUPTION,
                     "data": None
                 })
-                
-            else:
-                return None
+
+            return None
 
         except Exception as e:
             logger.error(f"Error serializing frame: {e}")
             return None
 
-    async def deserialize(self, data: str) -> Frame | None:
+    async def deserialize(self, data: str | bytes) -> Frame | None:
         """
-        Convert a JSON-formatted WebSocket message into a Pipecat frame.
-        
-        Parses incoming JSON messages and converts base64-encoded audio data
-        back into InputAudioRawFrame objects that can be processed by the
-        audio pipeline.
-        
-        Args:
-            data (str): JSON string containing the message to deserialize.
-                       Expected format:
-                       ```json
-                       {
-                           "event": "media",
-                           "data": "base64_encoded_audio_data..."
-                       }
-                       ```
-        
-        Returns:
-            Frame | None: InputAudioRawFrame containing the decoded audio data,
-                         or None if the message type is not handled or an error occurs.
-                         
-        Note:
-            The deserialized audio frame is configured as mono (1 channel) with
-            the sample rate specified during setup. The audio data should be
-            in raw PCM format after base64 decoding.
+        Convert a WebSocket message into a Pipecat frame.
+
+        Binary messages are raw PCM16 mono audio at the configured sample rate. Text messages
+        are JSON; `{"event": "media", "data": "<base64 PCM16>"}` is accepted for compatibility.
         """
         try:
-            message = json.loads(data)
-            if message["event"] == MessageType.MEDIA:
-                audio_data = base64.b64decode(message["data"])
-
+            if isinstance(data, (bytes, bytearray)):
+                if not data:
+                    return None
                 return InputAudioRawFrame(
-                    audio=audio_data,
+                    audio=bytes(data),
                     num_channels=1,
                     sample_rate=self._sample_rate
                 )
-            else:
-                logger.warning(f'Unhandled message event: {message["event"]}')
-                return None
+
+            message = json.loads(data)
+            if message.get("event") == MessageType.MEDIA:
+                return InputAudioRawFrame(
+                    audio=base64.b64decode(message["data"]),
+                    num_channels=1,
+                    sample_rate=self._sample_rate
+                )
+
+            logger.warning(f'Unhandled message event: {message.get("event")}')
+            return None
 
         except Exception as e:
-            logger.error(f"Error deserializing data: {e}, raw data type: {type(data)}, preview: {str(data)[:100]}")
+            logger.error(f"Error deserializing data: {e}, raw data type: {type(data)}")
             return None

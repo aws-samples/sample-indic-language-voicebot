@@ -21,19 +21,29 @@ const PIPELINES = [
     {
         value: 'smallest',
         label: 'Smallest.ai',
+        // Multilingual options detect the language of each utterance and reply in it
+        // (must match SMALLEST_MULTILINGUAL in backend/main.py).
         languages: [
+            { value: 'multi-north', label: 'Multilingual: English, Hindi, Gujarati, Marathi, Bengali, Odia' },
+            { value: 'multi-south', label: 'Multilingual: English, Tamil, Telugu, Kannada, Malayalam (beta)' },
             { value: 'english', label: 'English' },
             { value: 'hindi', label: 'Hindi' },
-            { value: 'gujarati', label: 'Gujarati' },
             { value: 'bengali', label: 'Bengali' },
-            { value: 'tamil', label: 'Tamil' },
+            { value: 'gujarati', label: 'Gujarati' },
             { value: 'kannada', label: 'Kannada' },
+            { value: 'malayalam', label: 'Malayalam' },
+            { value: 'marathi', label: 'Marathi' },
+            { value: 'odia', label: 'Odia' },
+            { value: 'punjabi', label: 'Punjabi' },
+            { value: 'tamil', label: 'Tamil' },
+            { value: 'telugu', label: 'Telugu' },
         ]
     },
     {
         value: 'novasonic',
         label: 'Nova sonic',
         languages: [
+            { value: 'multi', label: 'Multilingual: English, Hindi' },
             { value: 'english', label: 'English' },
             { value: 'hindi', label: 'Hindi' },
         ],
@@ -50,6 +60,12 @@ const PIPELINES = [
             hindi: [
                 { value: 'kiara', label: 'Kiara (female)' },
                 { value: 'arjun', label: 'Arjun (male)' },
+                { value: 'tiffany', label: 'Tiffany (female, multilingual)' },
+                { value: 'matthew', label: 'Matthew (male, multilingual)' },
+            ],
+            multi: [
+                { value: 'kiara', label: 'Kiara (female, Indian English and Hindi)' },
+                { value: 'arjun', label: 'Arjun (male, Indian English and Hindi)' },
                 { value: 'tiffany', label: 'Tiffany (female, multilingual)' },
                 { value: 'matthew', label: 'Matthew (male, multilingual)' },
             ],
@@ -99,9 +115,6 @@ function Content({ signOut, user, apiUrl }) {
     const wsRef = useRef(null);
     const micSpectrumRef = useRef(null);
     const botSpectrumRef = useRef(null);
-    const micAnalyserRef = useRef(null);
-    const botAnalyserRef = useRef(null);
-    const audioContextRef = useRef(null);
     const [initAudio, playChunk, stopAudio, cleanupAudio] = useAudio();
 
     useEffect(() => {
@@ -114,95 +127,67 @@ function Content({ signOut, user, apiUrl }) {
         }
 
         console.log('Connecting ', apiUrl)
-        const token = (await fetchAuthSession()).tokens.idToken.toString();
         const params = new URLSearchParams({
-            token,
             pipeline: settings.pipeline,
             language: settings.language
         });
         if (settings.voice) {
             params.set('voice', settings.voice);
         }
-        wsRef.current = new WebSocket(`${apiUrl}?${params.toString()}`);
 
-        wsRef.current.onopen = async () => {
-            initAudio(onAudioCapture);
+        // The ID token goes in the Sec-WebSocket-Protocol header (as `auth.<token>`), not the
+        // URL, so it never shows up in access logs. The server echoes back only `voicebot`.
+        const token = (await fetchAuthSession()).tokens.idToken.toString();
+        const protocols = ['voicebot', `auth.${token}`];
 
-            audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
-            const sampleRate = audioContextRef.current.sampleRate;
+        const ws = new WebSocket(`${apiUrl}?${params.toString()}`, protocols);
+        // Audio arrives as binary PCM16 frames; control events arrive as JSON text.
+        ws.binaryType = 'arraybuffer';
+        wsRef.current = ws;
 
-            // Create mic analyser
+        ws.onopen = async () => {
             try {
-                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                const micSource = audioContextRef.current.createMediaStreamSource(stream);
-                micAnalyserRef.current = audioContextRef.current.createAnalyser();
-                micAnalyserRef.current.fftSize = 2048;
-                micAnalyserRef.current.smoothingTimeConstant = 0.85;
-                micSource.connect(micAnalyserRef.current);
-
-                if (micSpectrumRef.current) {
-                    micSpectrumRef.current.setAnalyser(micAnalyserRef.current, sampleRate);
-                }
+                const { micAnalyser, botAnalyser, sampleRate } = await initAudio(onAudioCapture);
+                micSpectrumRef.current?.setAnalyser(micAnalyser, sampleRate);
+                botSpectrumRef.current?.setAnalyser(botAnalyser, sampleRate);
             } catch (error) {
-                console.error('Error initializing mic analyser:', error);
-            }
-
-            // Create bot analyser
-            botAnalyserRef.current = audioContextRef.current.createAnalyser();
-            botAnalyserRef.current.fftSize = 2048;
-            botAnalyserRef.current.smoothingTimeConstant = 0.85;
-
-            if (botSpectrumRef.current) {
-                botSpectrumRef.current.setAnalyser(botAnalyserRef.current, sampleRate);
+                console.error('Error initializing audio:', error);
+                alert('Could not access the microphone. Check the browser permission and try again.');
+                ws.close();
             }
         };
 
-        wsRef.current.onmessage = async (event) => {
-            const chunk = JSON.parse(event.data);
-
-            if (chunk.event !== "media") {
-                console.log(chunk)
-            }
-
-            if (chunk.event === 'stop' || chunk.event === 'interruption') {
-                stopAudio();
-
-            } else if (chunk.event === 'media') {
-                try {
-                    const base64Data = chunk.data;
-                    const binaryString = atob(base64Data);
-                    const bytes = new Uint8Array(binaryString.length);
-                    for (let i = 0; i < binaryString.length; i++) {
-                        bytes[i] = binaryString.charCodeAt(i);
-                    }
-
-                    const float32Array = pcm16ToFloat(bytes.buffer);
-
-                    if (botAnalyserRef.current && audioContextRef.current) {
-                        const buffer = audioContextRef.current.createBuffer(1, float32Array.length, audioContextRef.current.sampleRate);
-                        buffer.copyToChannel(float32Array, 0);
-                        const source = audioContextRef.current.createBufferSource();
-                        source.buffer = buffer;
-                        source.connect(botAnalyserRef.current);
-                        source.start();
-                    }
-
-                    if (float32Array.length > 0) {
-                        playChunk(float32Array);
-                    }
-                } catch (error) {
-                    console.error('Error processing audio data:', error);
+        ws.onmessage = (event) => {
+            if (event.data instanceof ArrayBuffer) {
+                const float32Array = pcm16ToFloat(event.data);
+                if (float32Array.length > 0) {
+                    playChunk(float32Array);
                 }
+                return;
+            }
+
+            let message;
+            try {
+                message = JSON.parse(event.data);
+            } catch (error) {
+                console.error('Unexpected WebSocket message:', error);
+                return;
+            }
+            console.log(message);
+
+            if (message.event === 'stop' || message.event === 'interruption') {
+                stopAudio();
             }
         };
 
-        wsRef.current.onerror = (error) => {
+        ws.onerror = (error) => {
             console.error('WebSocket error:', error);
         };
 
-        wsRef.current.onclose = (event) => {
+        ws.onclose = (event) => {
             console.log('WebSocket closed:', event);
-            // 4000-4999 are application close codes from the backend, e.g. a pipeline that isn't configured.
+            // 4000-4999 are application close codes from the backend, e.g. a pipeline that
+            // isn't configured or a session timeout.
             if (event.code >= 4000 && event.code < 5000 && event.reason) {
                 alert(event.reason);
             }
@@ -210,9 +195,9 @@ function Content({ signOut, user, apiUrl }) {
         };
     };
 
-    const onAudioCapture = (payload) => {
+    const onAudioCapture = (pcm16Buffer) => {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
-            wsRef.current.send(payload);
+            wsRef.current.send(pcm16Buffer);
         }
     };
 
@@ -230,9 +215,6 @@ function Content({ signOut, user, apiUrl }) {
         if (botSpectrumRef.current) {
             botSpectrumRef.current.reset();
             botSpectrumRef.current.cleanup();
-        }
-        if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-            audioContextRef.current.close();
         }
     };
 

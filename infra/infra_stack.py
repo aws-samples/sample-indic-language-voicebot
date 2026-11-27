@@ -33,6 +33,7 @@ class InfraStack(Stack):
         account = Stack.of(self).account
         region = Stack.of(self).region
         
+        # Optional: without a knowledge base the policy_lookup tool is simply not offered.
         knowledgebase = self.node.try_get_context("knowledgebase")
         llm_model = self.node.try_get_context("llm_model")
         # Optional: without a Smallest.ai secret the Smallest pipeline is simply unavailable.
@@ -40,24 +41,42 @@ class InfraStack(Stack):
         nova_sonic_model = self.node.try_get_context("nova_sonic_model") or "amazon.nova-2-5-sonic"
         nova_sonic_region = self.node.try_get_context("nova_sonic_region") or "us-east-1"
 
-        vpc = ec2.Vpc(
-            self,
-            "VoicebotVPC",
-            max_azs=1,
-            nat_gateways=1,
-            subnet_configuration=[
-                ec2.SubnetConfiguration(
-                    name="Public",
-                    subnet_type=ec2.SubnetType.PUBLIC,
-                    cidr_mask=24,
-                ),
-                ec2.SubnetConfiguration(
-                    name="Private",
-                    subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS,
-                    cidr_mask=24,
-                ),
-            ],
-        )
+        # Use an existing VPC when `vpc_id` is set in cdk.json or passed with `cdk deploy -c vpc_id=vpc-...`;
+        # leave it empty to create a new VPC.
+        # It needs public subnets (internet-facing NLB) and private subnets with a NAT route
+        # (Fargate reaches Bedrock, Transcribe, Polly, ECR and Smallest.ai through it).
+        vpc_id = self.node.try_get_context("vpc_id")
+        if vpc_id:
+            vpc = ec2.Vpc.from_lookup(self, "VoicebotVPC", vpc_id=vpc_id)
+        else:
+            vpc = ec2.Vpc(
+                self,
+                "VoicebotVPC",
+                max_azs=1,
+                nat_gateways=1,
+                subnet_configuration=[
+                    ec2.SubnetConfiguration(
+                        name="Public",
+                        subnet_type=ec2.SubnetType.PUBLIC,
+                        cidr_mask=24,
+                    ),
+                    ec2.SubnetConfiguration(
+                        name="Private",
+                        subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS,
+                        cidr_mask=24,
+                    ),
+                ],
+            )
+            cdk_nag.NagSuppressions.add_resource_suppressions(
+                vpc,
+                [
+                    {
+                        'id': 'AwsSolutions-VPC7',
+                        'reason': 'VPC Flow Logs not required for sample/demo code.'
+                    }
+                ]
+            )
+
         private_subnet_selection = ec2.SubnetSelection(
             subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS
         )
@@ -71,6 +90,9 @@ class InfraStack(Stack):
             self_sign_up_enabled=False,
             enable_sms_role=False,
             mfa=cognito.Mfa.OFF,
+            # Users are created and sign in with their email address; there is no separate username.
+            sign_in_aliases=cognito.SignInAliases(email=True),
+            sign_in_case_sensitive=False,
             account_recovery=cognito.AccountRecovery.EMAIL_ONLY,
             password_policy=cognito.PasswordPolicy(
                 min_length=8,
@@ -170,22 +192,35 @@ class InfraStack(Stack):
                 ]
             )
         )
-        task_definition.add_to_task_role_policy(
-            iam.PolicyStatement(
-                actions=["bedrock:Retrieve"],
-                resources=[f"arn:aws:bedrock:{region}:{account}:knowledge-base/{knowledgebase}"]
-            )
+        # The backend reads the LLM model ID from this parameter at the start of each session, so it
+        # can be switched without a redeploy. Its value comes from `llm_model` in cdk.json: editing
+        # it by hand works until `llm_model` changes there, which overwrites it on the next deploy.
+        llm_model_param = ssm.StringParameter(
+            self, "VoicebotLlmModelParam",
+            parameter_name=f"/{self.stack_name}/llm-model",
+            string_value=llm_model,
+            description="Bedrock model or inference profile ID for the STT-LLM-TTS pipelines",
         )
+        llm_model_param.grant_read(task_definition.task_role)
 
         container_environment = {
             "USER_POOL_ID": user_pool.user_pool_id,
             "APP_CLIENT_ID": user_pool_client.user_pool_client_id,
-            "KNOWLEDGE_BASE_ID": knowledgebase,
             "AWS_DEFAULT_REGION": region,
             "LLM_MODEL": llm_model,
+            "LLM_MODEL_PARAM": llm_model_param.parameter_name,
             "NOVA_SONIC_MODEL": nova_sonic_model,
             "NOVA_SONIC_REGION": nova_sonic_region,
         }
+
+        if knowledgebase:
+            task_definition.add_to_task_role_policy(
+                iam.PolicyStatement(
+                    actions=["bedrock:Retrieve"],
+                    resources=[f"arn:aws:bedrock:{region}:{account}:knowledge-base/{knowledgebase}"]
+                )
+            )
+            container_environment["KNOWLEDGE_BASE_ID"] = knowledgebase
 
         if secret_name:
             secret = secretsmanager.Secret.from_secret_name_v2(self, "VoicebotSecret", secret_name)
@@ -398,18 +433,10 @@ class InfraStack(Stack):
         )
   
         CfnOutput(self, "CloudFrontURL", value=f"https://{distribution.distribution_domain_name}")
+        CfnOutput(self, "UserPoolId", value=user_pool.user_pool_id,
+                  description="Cognito user pool for creating users (see README)")
 
         # ─── CDK Nag Suppressions ────────────────────────────────────────
-
-        cdk_nag.NagSuppressions.add_resource_suppressions(
-            vpc,
-            [
-                {
-                    'id': 'AwsSolutions-VPC7',
-                    'reason': 'VPC Flow Logs not required for sample/demo code.'
-                }
-            ]
-        )
 
         cdk_nag.NagSuppressions.add_resource_suppressions_by_path(self,
             f'/{self.stack_name}/VoicebotUserPool/Resource',

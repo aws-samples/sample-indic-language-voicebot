@@ -3,13 +3,16 @@
 
 import os
 import asyncio
+import time
 from loguru import logger
 from dotenv import load_dotenv
 import boto3
 import uvicorn
 from fastapi import FastAPI, WebSocket
+from starlette.websockets import WebSocketState
 from fastapi.middleware.cors import CORSMiddleware
 from pipecat.audio.vad.silero import SileroVADAnalyzer, VADParams
+from pipecat.audio.filters.rnnoise_filter import RNNoiseFilter
 from pipecat.processors.audio.vad_processor import VADProcessor
 from pipecat.frames.frames import (
     Frame,
@@ -18,11 +21,13 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMRunFrame,
     LLMTextFrame,
+    TranscriptionFrame,
     TTSSpeakFrame,
+    TTSUpdateSettingsFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.runner import PipelineRunner
-from pipecat.pipeline.task import PipelineParams, PipelineTask
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.workers.runner import WorkerRunner
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
@@ -38,7 +43,9 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.frameworks.strands_agents import StrandsAgentsProcessor
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+from pipecat.adapters.llm.schemas.direct_function import tool_options
 from strands import Agent, tool
+from strands.models import BedrockModel
 from strands.hooks import BeforeToolCallEvent
 from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService, AudioConfig
 from pipecat.services.smallest.stt import SmallestSTTService
@@ -48,26 +55,49 @@ from functools import wraps
 import inspect
 
 from JsonSerializer import JsonSerializer
-from utils import validate_websocket_auth, update_credentials
+from utils import (
+    AUTH_SUBPROTOCOL,
+    get_token_from_subprotocols,
+    update_credentials,
+    verify_cognito_id_token,
+)
 from usecase import build_system_prompt, get_tools
 
 load_dotenv(override=True)
 USER_POOL_ID =  os.environ["USER_POOL_ID"]
 APP_CLIENT_ID =  os.environ["APP_CLIENT_ID"]
 REGION = os.environ["AWS_DEFAULT_REGION"]
-LLM_MODEL = os.environ["LLM_MODEL"]
+# Model for the STT -> LLM -> TTS pipelines. If LLM_MODEL_PARAM names an SSM parameter, the model
+# ID is read from it at the start of each session (cached briefly), so it can be changed without a
+# redeploy; LLM_MODEL is the fallback.
+LLM_MODEL = os.getenv("LLM_MODEL")
+LLM_MODEL_PARAM = os.getenv("LLM_MODEL_PARAM")
+LLM_MODEL_CACHE_SECS = 60
+# "off" (default): turn off model thinking where the model allows it, for faster first replies.
+# "default": leave the model's own thinking behaviour.
+LLM_THINKING = os.getenv("LLM_THINKING", "off")
 
 # Nova 2.5 Sonic is available in us-east-1, us-west-2, eu-north-1 and ap-northeast-1.
 NOVA_SONIC_MODEL = os.getenv("NOVA_SONIC_MODEL", "amazon.nova-2-5-sonic")
 NOVA_SONIC_REGION = os.getenv("NOVA_SONIC_REGION", "us-east-1")
 
+# Pinned so the voice IDs below stay valid if pipecat changes its default model.
+SMALLEST_TTS_MODEL = "lightning_v3.1_pro"
+SMALLEST_MALE_VOICES = {'rajib', 'aviraj', 'vyom', 'zoravar', 'reyansh', 'ahan'}
+
 SAMPLE_RATE = 16000
+
+# Session limits, so an abandoned tab doesn't keep STT/TTS/LLM streams (and billing) running.
+# Idle = no user or bot speech/transcription for this long.
+IDLE_TIMEOUT_SECS = int(os.getenv("IDLE_TIMEOUT_SECS", "180"))
+MAX_SESSION_SECS = int(os.getenv("MAX_SESSION_SECS", "900"))
 
 PIPELINES = ("transcribe-polly", "smallest", "novasonic")
 
 # WebSocket close codes (application range 4000-4999) surfaced to the frontend.
 WS_CLOSE_BAD_REQUEST = 4400
 WS_CLOSE_UNAVAILABLE = 4503
+WS_CLOSE_SESSION_TIMEOUT = 4408
 
 LANGUAGE_GREETINGS = {
     'english': "Hello! How can I help you today?",
@@ -76,11 +106,11 @@ LANGUAGE_GREETINGS = {
     'gujarati': "નમસ્તે! હું આજે તમારી કેવી રીતે મદદ કરી શકું?",
     'kannada': "ನಮಸ್ಕಾರ! ನಾನು ಇಂದು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಬಹುದು?",
     'malayalam': "നമസ്കാരം! ഇന്ന് ഞാൻ നിങ്ങളെ എങ്ങനെ സഹായിക്കാം?",
-    'marathi': "नमस्कार! मी आज तुम्हाला कशी मदत करू शकतो?",
+    'marathi': "नमस्कार! मी आज तुम्हाला कशी मदत करू शकते?",
     'tamil': "வணக்கம்! இன்று நான் உங்களுக்கு எப்படி உதவ முடியும்?",
     'telugu': "నమస్కారం! ఈ రోజు నేను మీకు ఎలా సహాయం చేయగలను?",
     'odia': "ନମସ୍କାର! ଆଜି ମୁଁ ଆପଣଙ୍କୁ କିପରି ସାହାଯ୍ୟ କରିପାରିବି?",
-    'punjabi': "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਅੱਜ ਮੈਂ ਤੁਹਾਡੀ ਕਿਵੇਂ ਮਦਦ ਕਰ ਸਕਦਾ ਹਾਂ?",
+    'punjabi': "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਅੱਜ ਮੈਂ ਤੁਹਾਡੀ ਕਿਵੇਂ ਮਦਦ ਕਰ ਸਕਦੀ ਹਾਂ?",
     'assamese': "নমস্কাৰ! আজি মই আপোনাক কেনেকৈ সহায় কৰিব পাৰোঁ?",
 }
 
@@ -89,10 +119,76 @@ LANGUAGE_GREETINGS = {
 NOVA_SONIC_VOICES = {
     'english': ['kiara', 'arjun', 'tiffany', 'matthew', 'amy', 'olivia'],
     'hindi': ['kiara', 'arjun', 'tiffany', 'matthew'],
+    # Multilingual (English + Hindi): the Indian voices speak both; tiffany/matthew are polyglot.
+    'multi': ['kiara', 'arjun', 'tiffany', 'matthew'],
 }
+
+# Multilingual modes. Smallest.ai STT detects the language of each utterance within a regional
+# group; the bot replies in that language and switches the TTS voice to match. Nova Sonic
+# handles speech natively, so its multilingual mode just lets the model follow the user.
+# See https://docs.smallest.ai/models/speech-to-text/features/language-detection
+SMALLEST_MULTILINGUAL = {
+    'multi-north': {
+        'stt_language': 'north_indic',
+        'languages': ('english', 'hindi', 'gujarati', 'marathi', 'bengali', 'odia'),
+        'start': 'hindi',
+    },
+    'multi-south': {
+        'stt_language': 'multi-south-indic',  # Beta on Smallest's side
+        'languages': ('english', 'tamil', 'telugu', 'kannada', 'malayalam'),
+        'start': 'english',
+    },
+}
+NOVA_SONIC_MULTILINGUAL = 'multi'
+
 NOVA_SONIC_MALE_VOICES = {'arjun', 'matthew'}
 
 secrets_client = boto3.client(service_name='secretsmanager',region_name=os.getenv('AWS_DEFAULT_REGION'))
+ssm_client = boto3.client(service_name='ssm', region_name=os.getenv('AWS_DEFAULT_REGION'))
+_llm_model_cache: tuple[str | None, float] = (None, 0.0)
+
+
+def get_llm_model_id() -> str:
+    """
+    Returns the LLM model / inference profile ID: from the SSM parameter when configured (cached for
+    LLM_MODEL_CACHE_SECS), else LLM_MODEL. Blocking; call via asyncio.to_thread from async code.
+    """
+    global _llm_model_cache
+    cached, fetched_at = _llm_model_cache
+    if cached and time.monotonic() - fetched_at < LLM_MODEL_CACHE_SECS:
+        return cached
+
+    if LLM_MODEL_PARAM:
+        try:
+            model_id = ssm_client.get_parameter(Name=LLM_MODEL_PARAM)['Parameter']['Value'].strip()
+            if model_id:
+                _llm_model_cache = (model_id, time.monotonic())
+                return model_id
+        except Exception as e:
+            logger.warning(f"Could not read LLM model from SSM parameter {LLM_MODEL_PARAM}; using LLM_MODEL: {e}")
+
+    if not LLM_MODEL:
+        raise RuntimeError("No LLM model configured: set LLM_MODEL or LLM_MODEL_PARAM")
+    return LLM_MODEL
+
+
+def thinking_request_fields(model_id: str) -> dict | None:
+    """
+    Extra Bedrock request fields that turn thinking off (LLM_THINKING=off) for models that think by
+    default, so the first spoken words aren't delayed. Non-Claude models need nothing.
+    """
+    if LLM_THINKING != "off":
+        return None
+    model = model_id.lower()
+    if "anthropic.claude" not in model:
+        return None
+    if any(name in model for name in ("opus-5-5", "fable", "mythos")):
+        logger.warning(f"Thinking can't be turned off for {model_id}; using the model's default")
+        return None
+    if "sonnet-5-5" in model:
+        # Claude Sonnet 5.5 rejects "disabled"; "between_tools" is its thinking-off mode.
+        return {"thinking": {"type": "between_tools"}}
+    return {"thinking": {"type": "disabled"}}
 _smallest_api_key = None
 
 
@@ -123,23 +219,25 @@ def get_smallest_api_key() -> str | None:
 
     return _smallest_api_key
 
-def map_language_string_to_enum(language: str) -> Language:
-    language_map = {
-        'english': Language.EN,
-        'hindi': Language.HI,
-        'bengali': Language.BN,
-        'gujarati': Language.GU,
-        'kannada': Language.KN,
-        'malayalam': Language.ML,
-        'marathi': Language.MR,
-        'tamil': Language.TA,
-        'telugu': Language.TE,
-        'odia': Language.OR,
-        'punjabi': Language.PA,
-        'assamese': Language.AS
-    }
+LANGUAGE_ENUMS = {
+    'english': Language.EN,
+    'hindi': Language.HI,
+    'bengali': Language.BN,
+    'gujarati': Language.GU,
+    'kannada': Language.KN,
+    'malayalam': Language.ML,
+    'marathi': Language.MR,
+    'tamil': Language.TA,
+    'telugu': Language.TE,
+    'odia': Language.OR,
+    'punjabi': Language.PA,
+    'assamese': Language.AS
+}
+# Language code reported by the STT (e.g. "mr" or "mr-IN") -> UI language name.
+LANGUAGE_BY_CODE = {str(code): name for name, code in LANGUAGE_ENUMS.items()}
 
-    mapped_language = language_map.get(language, Language.EN)
+def map_language_string_to_enum(language: str) -> Language:
+    mapped_language = LANGUAGE_ENUMS.get(language, Language.EN)
 
     logger.info(f"Mapped language '{language}' to {mapped_language}")
     return mapped_language
@@ -150,15 +248,20 @@ def get_voice_id_for_service(service_name: str, language: Language) -> str:
             Language.EN: 'Danielle',  # English (US) - Neural voice
             Language.HI: 'Kajal',     # Hindi (India) - Neural voice
         },
+        # Smallest.ai lightning_v3.1_pro voices (see SMALLEST_TTS_MODEL), one per language.
+        # Male voices must also be listed in SMALLEST_MALE_VOICES so the prompt matches.
         'smallest': {
-            Language.EN: 'aisha',     # English
-            Language.HI: 'aisha',     # Hindi
-            Language.BN: 'arnab',     # Bengali - fallback to Hindi
-            Language.GU: 'gargi',     # Gujarati - fallback to Hindi
-            Language.KN: 'ashwin',     # Kannada - fallback to Hindi
-            Language.MR: 'karan',     # Marathi - fallback to Hindi
-            Language.TA: 'nithya',     # Tamil - fallback to Hindi,
-            Language.ML: 'harish'
+            Language.EN: 'meher',     # female
+            Language.HI: 'meher',     # female
+            Language.MR: 'mrunal',    # female
+            Language.TA: 'malar',     # female
+            Language.ML: 'parvathy',  # female
+            Language.TE: 'sravani',   # female
+            Language.KN: 'spoorthi',  # female
+            Language.PA: 'jasleen',   # female
+            Language.BN: 'rajib',     # male
+            Language.OR: 'sasmita',   # female
+            Language.GU: 'krupa',     # female
         },
     }
 
@@ -224,6 +327,8 @@ async def {tool.__name__}(params: FunctionCallParams, {param_str}):
             'params': FunctionCallParams,
             **original_annotations
         }
+        # Tool calls keep running if the user interrupts, so their results still reach the model.
+        pipecat_wrapper = tool_options(pipecat_wrapper, cancel_on_interruption=False)
 
         pipecat_tools.append(pipecat_wrapper)
 
@@ -313,7 +418,11 @@ class ThinkingTagFilter(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-async def create_stt_tts_services(pipeline, language):
+async def create_stt_tts_services(pipeline, language, stt_language: str | None = None):
+    """
+    Creates the STT and TTS services. `language` sets the TTS language/voice; `stt_language`
+    optionally overrides the STT language, e.g. a Smallest regional group for auto-detection.
+    """
     language = map_language_string_to_enum(language)
     voice_id = get_voice_id_for_service(pipeline, language)
 
@@ -347,7 +456,8 @@ async def create_stt_tts_services(pipeline, language):
             api_key=api_key,
             sample_rate=SAMPLE_RATE,
             settings=SmallestSTTService.Settings(
-                language=language,
+                # A regional group string (e.g. "north_indic") is passed to Smallest as-is.
+                language=stt_language or language,
                 numerals="auto",
             ),
         )
@@ -355,6 +465,7 @@ async def create_stt_tts_services(pipeline, language):
             api_key=api_key,
             sample_rate=SAMPLE_RATE,
             settings=SmallestTTSService.Settings(
+                model=SMALLEST_TTS_MODEL,
                 language=language,
                 voice=voice_id,
                 speed=0.9,
@@ -365,6 +476,56 @@ async def create_stt_tts_services(pipeline, language):
         raise ValueError(f"Unsupported pipeline vendor: {pipeline}")
 
     return (stt, tts)
+
+def voice_gender(voice: str) -> str:
+    return "male" if voice in SMALLEST_MALE_VOICES or voice in NOVA_SONIC_MALE_VOICES else "female"
+
+
+class LanguageSwitcher(FrameProcessor):
+    """
+    Multilingual mode for STT -> LLM -> TTS pipelines. Watches the language the STT detects on
+    each final transcript and, when it changes, points the agent's prompt at that language and
+    switches the TTS voice/language, before the reply is generated.
+    """
+
+    def __init__(self, agent, pipeline: str, languages, start_language: str):
+        super().__init__()
+        self._agent = agent
+        self._pipeline = pipeline
+        self._languages = set(languages)
+        self._current = start_language
+
+    @staticmethod
+    def _detected_language(frame: TranscriptionFrame) -> str | None:
+        if not frame.language:
+            return None
+        code = str(frame.language).split("-")[0].lower()
+        return LANGUAGE_BY_CODE.get(code)
+
+    async def _switch_to(self, language: str):
+        language_enum = LANGUAGE_ENUMS[language]
+        voice = get_voice_id_for_service(self._pipeline, language_enum)
+        prompt = build_system_prompt(voice_gender(voice), language, follow_user=True)
+        # Strands keeps the prompt as both a string and content blocks; update both.
+        self._agent.system_prompt, self._agent._system_prompt_content = self._agent._initialize_system_prompt(prompt)
+        await self.push_frame(TTSUpdateSettingsFrame(
+            delta=SmallestTTSService.Settings(language=language_enum, voice=voice)
+        ))
+        logger.info(f"Language switched from '{self._current}' to '{language}' (voice '{voice}')")
+        self._current = language
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+
+        if isinstance(frame, TranscriptionFrame):
+            detected = self._detected_language(frame)
+            if detected in self._languages and detected != self._current:
+                await self._switch_to(detected)
+            elif frame.language and detected not in self._languages:
+                logger.debug(f"Ignoring detected language {frame.language!r}; staying in '{self._current}'")
+
+        await self.push_frame(frame, direction)
+
 
 class ToolCallInterceptor(FrameProcessor):
     """Speaks the tool's `waiting_message` argument while a long-running tool executes."""
@@ -395,9 +556,16 @@ class ToolCallInterceptor(FrameProcessor):
 async def run_bot(websocket_client, pipeline, language, voice=None):
     update_credentials()
 
+    multilingual = SMALLEST_MULTILINGUAL.get(language) if pipeline == 'smallest' else None
+    # Language the bot starts in (and greets in); in multilingual mode it then follows the user.
+    reply_language = multilingual['start'] if multilingual else language
+
     # Created first so a missing API key is reported before any transport is set up.
     if pipeline != 'novasonic':
-        stt, tts = await create_stt_tts_services(pipeline, language)
+        stt, tts = await create_stt_tts_services(
+            pipeline, reply_language,
+            stt_language=multilingual['stt_language'] if multilingual else None,
+        )
 
     transport = FastAPIWebsocketTransport(
         websocket=websocket_client,
@@ -408,16 +576,25 @@ async def run_bot(websocket_client, pipeline, language, voice=None):
             audio_out_sample_rate=SAMPLE_RATE,
             add_wav_header=False,
             serializer=JsonSerializer(SAMPLE_RATE),
+            # Open-source RNNoise suppression on incoming audio, before VAD/STT/Nova Sonic.
+            audio_in_filter=RNNoiseFilter(),
+            session_timeout=MAX_SESSION_SECS,
         ),
     )
 
+    # min_volume raised from 0.65 so quieter background noise isn't treated as speech;
+    # noise restarting the VAD otherwise delays the end of the user's turn.
     vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(params=VADParams(
-        min_volume=0.65
+        min_volume=0.75
     )))
 
     if pipeline == 'novasonic':
         nova_voice = resolve_nova_sonic_voice(language, voice)
-        system_prompt = build_system_prompt("male" if nova_voice in NOVA_SONIC_MALE_VOICES else "female")
+        # Multilingual: no fixed language, so the model follows whatever the user speaks.
+        system_prompt = build_system_prompt(
+            voice_gender(nova_voice),
+            None if language == NOVA_SONIC_MULTILINGUAL else language,
+        )
         logger.info(f"Nova Sonic model '{NOVA_SONIC_MODEL}' in {NOVA_SONIC_REGION} with voice '{nova_voice}'")
 
         llm = AWSNovaSonicLLMService(
@@ -437,9 +614,8 @@ async def run_bot(websocket_client, pipeline, language, voice=None):
             ),
         )
 
+        # Direct functions advertised in the context are registered with the LLM automatically.
         tools = create_pipecat_tools(get_tools())
-        for tool_func in tools:
-            llm.register_direct_function(tool_func, cancel_on_interruption=False)
 
         context = LLMContext(
             messages=[
@@ -471,9 +647,16 @@ async def run_bot(websocket_client, pipeline, language, voice=None):
         )
 
     else:
+        llm_model_id = await asyncio.to_thread(get_llm_model_id)
+        logger.info(f"LLM model '{llm_model_id}' (thinking: {LLM_THINKING})")
+        voice_id = get_voice_id_for_service(pipeline, map_language_string_to_enum(reply_language))
         agent = Agent(
-            system_prompt=build_system_prompt(),
-            model=LLM_MODEL,
+            system_prompt=build_system_prompt(voice_gender(voice_id), reply_language, follow_user=bool(multilingual)),
+            model=BedrockModel(
+                model_id=llm_model_id,
+                region_name=REGION,
+                additional_request_fields=thinking_request_fields(llm_model_id),
+            ),
             tools=create_strands_tools(get_tools())
         )
 
@@ -489,6 +672,7 @@ async def run_bot(websocket_client, pipeline, language, voice=None):
                 transport.input(),
                 vad,
                 stt,
+                *([LanguageSwitcher(agent, pipeline, multilingual['languages'], reply_language)] if multilingual else []),
                 context_aggregator.user(),
                 StrandsAgentsProcessor(agent),
                 ThinkingTagFilter(),
@@ -499,21 +683,24 @@ async def run_bot(websocket_client, pipeline, language, voice=None):
             ]
         )
 
-    task = PipelineTask(
+    task = PipelineWorker(
         task_pipeline,
         params=PipelineParams(
             enable_metrics=True,
             enable_usage_metrics=True,
             audio_in_sample_rate=SAMPLE_RATE,
             audio_out_sample_rate=SAMPLE_RATE,
-            observers=[LLMLogObserver()],
         ),
+        observers=[LLMLogObserver()],
+        idle_timeout_secs=IDLE_TIMEOUT_SECS,
+        # Closed by on_idle_timeout below, so the client is told why.
+        cancel_on_idle_timeout=False,
     )
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
         logger.info(f"Client connected to '{pipeline}' pipeline")
-        greeting = LANGUAGE_GREETINGS.get(language, LANGUAGE_GREETINGS['english'])
+        greeting = LANGUAGE_GREETINGS.get(reply_language, LANGUAGE_GREETINGS['english'])
         await task.queue_frames([LLMRunFrame() if pipeline == 'novasonic' else TTSSpeakFrame(greeting)])
 
     @transport.event_handler("on_client_disconnected")
@@ -523,16 +710,32 @@ async def run_bot(websocket_client, pipeline, language, voice=None):
 
     @transport.event_handler("on_session_timeout")
     async def on_session_timeout(transport, client):
-        logger.info(f"Entering in timeout for {client.remote_address}")
+        logger.info(f"Session reached the {MAX_SESSION_SECS}s limit; closing")
+        await close_websocket(websocket_client, WS_CLOSE_SESSION_TIMEOUT, "Session time limit reached. Engage again to continue.")
+        await task.cancel()
+
+    @task.event_handler("on_idle_timeout")
+    async def on_idle_timeout(task):
+        logger.info(f"Session idle for {IDLE_TIMEOUT_SECS}s; closing")
+        await close_websocket(websocket_client, WS_CLOSE_SESSION_TIMEOUT, "Session ended due to inactivity.")
         await task.cancel()
 
     @task.event_handler("on_pipeline_error")
     async def on_pipeline_error(task, frame):
         logger.error(f"Pipeline error: {frame}")
 
-    runner = PipelineRunner(handle_sigint=False, force_gc=True)
+    runner = WorkerRunner(handle_sigint=False, force_gc=True)
     await runner.run(task)
     logger.info("After RUN TASK: Pipeline completed")
+
+async def close_websocket(websocket: WebSocket, code: int, reason: str):
+    """Closes the WebSocket with an application close code/reason if it is still open."""
+    if websocket.application_state != WebSocketState.CONNECTED or websocket.client_state != WebSocketState.CONNECTED:
+        return
+    try:
+        await websocket.close(code=code, reason=reason)
+    except Exception as e:
+        logger.debug(f"WebSocket already closed: {e}")
 
 app = FastAPI()
 
@@ -550,19 +753,32 @@ async def health():
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    if not validate_websocket_auth(websocket.query_params):
-        logger.error(f"Authentication failed.")
+    # The ID token arrives as an `auth.<token>` subprotocol (Sec-WebSocket-Protocol header),
+    # never in the URL, so it stays out of access logs.
+    subprotocols = websocket.scope.get("subprotocols") or []
+    token = get_token_from_subprotocols(subprotocols)
+
+    claims = await asyncio.to_thread(verify_cognito_id_token, token) if token else None
+    if not claims:
+        logger.warning("WebSocket authentication failed")
         await websocket.close(code=403)
         return
+    logger.info(f"WebSocket authenticated for user sub={claims['sub']}")
 
-    await websocket.accept()
+    # Echo only the plain subprotocol; the token-bearing one is never sent back.
+    await websocket.accept(subprotocol=AUTH_SUBPROTOCOL if AUTH_SUBPROTOCOL in subprotocols else None)
     logger.info(f"WebSocket connection accepted")
 
     pipeline = websocket.query_params.get("pipeline")
     language = websocket.query_params.get("language") or "english"
     voice = websocket.query_params.get("voice")
 
-    if pipeline not in PIPELINES or language not in LANGUAGE_GREETINGS:
+    language_supported = (
+        language in LANGUAGE_GREETINGS
+        or (pipeline == 'smallest' and language in SMALLEST_MULTILINGUAL)
+        or (pipeline == 'novasonic' and language == NOVA_SONIC_MULTILINGUAL)
+    )
+    if pipeline not in PIPELINES or not language_supported:
         logger.error(f"Rejected connection with pipeline={pipeline!r} language={language!r}")
         await websocket.close(code=WS_CLOSE_BAD_REQUEST, reason="Unsupported pipeline or language.")
         return

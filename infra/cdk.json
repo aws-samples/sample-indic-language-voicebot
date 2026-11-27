@@ -95,10 +95,12 @@
         "@aws-cdk/aws-ec2:requirePrivateSubnetsForEgressOnlyInternetGateway": true,
         "@aws-cdk/aws-s3:publicAccessBlockedByDefault": true,
         "@aws-cdk/aws-lambda:useCdkManagedLogGroup": true,
+        "region": "ap-south-1",
         "knowledgebase": "GQGGWLBOKQ",
         "llm_model": "apac.amazon.nova-lite-v1:0",
         "secret_name": "smallest_key",
         "nova_sonic_model": "amazon.nova-2-5-sonic",
-        "nova_sonic_region": "us-east-1"
+        "nova_sonic_region": "us-east-1",
+        "vpc_id": ""
     }
 }

@@ -23,10 +23,10 @@ __Key Features:__
 
 ## Data Flow
 
-1. __Connect__ — The React frontend authenticates via Cognito and opens a WebSocket to the FastAPI backend, passing the selected pipeline and language.
-2. __Capture__ — The browser captures microphone audio at 16 kHz, encodes it as base64 PCM16, and streams it to the backend over WebSocket.
+1. __Connect__ — The React frontend authenticates via Cognito and opens a WebSocket to the FastAPI backend, passing the selected pipeline, language and voice as query parameters. The Cognito ID token is sent in the `Sec-WebSocket-Protocol` header (as `auth.<token>`), not the URL, so it never appears in access logs.
+2. __Capture__ — An AudioWorklet captures microphone audio at 16 kHz and streams it to the backend as binary PCM16 WebSocket frames (32 ms each).
 3. __Process__ — The backend runs a Pipecat pipeline: __STT → LLM (Bedrock) → TTS__ (or __Nova Sonic__ for end-to-end speech-to-speech). Silero VAD handles turn-taking, and Strands Agents enable tool use.
-4. __Respond__ — Generated audio is streamed back to the frontend, played via an AudioWorklet, and used to drive the visualizations.
+4. __Respond__ — Generated audio is streamed back as binary PCM16 frames, played via an AudioWorklet, and used to drive the visualizations.
 5. __Interrupt__ — If the user speaks mid-response, VAD triggers an interruption that stops playback immediately.
 
 ## Prerequisites
@@ -47,18 +47,24 @@ __Key Features:__
 - **Smallest.ai API Key** (optional, alternative to AWS STT/TTS). Without it, the Smallest.ai pipeline is unavailable and the others work normally.
 
 ## Setting up
-- In your AWS account, create a Bedrock knowledgebase and a secret in the Secret manager.
-AWS CLI command to create secret for Smallest.ai
-```
-aws secretsmanager create-secret \
-    --name "smallest_key" \
-    --description "Smallest.ai API key for TTS/STT" \
-    --secret-string "sk_your_actual_api_key_here" \
-    --region ap-south-1
-```
-- Clone this repo to an Ubuntu machine.
-- Update the infra/cdk.json with the knowledgebase ID and secret name. Remove `secret_name` if you are not using Smallest.ai. Optionally set `nova_sonic_model` and `nova_sonic_region` (Nova 2.5 Sonic is available in us-east-1, us-west-2, eu-north-1 and ap-northeast-1).
-- Install frontend dependencies and deploy the infrastructure.
+- (Optional) Create a Bedrock knowledge base with your documents. Without one, the bot works but the `policy_lookup` tool is not available.
+- (Optional) Create a Secrets Manager secret with your Smallest.ai API key. Without it, the Smallest.ai pipeline is unavailable and the others work normally.
+    ```
+    aws secretsmanager create-secret \
+        --name "smallest_key" \
+        --description "Smallest.ai API key for TTS/STT" \
+        --secret-string "sk_your_actual_api_key_here" \
+        --region ap-south-1
+    ```
+- In the Bedrock console, enable model access for the LLM in `llm_model` (in the deployment region) and for Nova 2.5 Sonic (in `nova_sonic_region`).
+- Clone this repo.
+- Update `infra/cdk.json`:
+    - `region`: the region to deploy to.
+    - `knowledgebase`: your knowledge base ID, or `""` to run without one.
+    - `secret_name`: the Smallest.ai secret name, or remove it if you are not using Smallest.ai.
+    - `vpc_id`: an existing VPC to deploy into (it needs public subnets and private subnets with a NAT route), or `""` to create a new VPC.
+    - Optionally `nova_sonic_model` and `nova_sonic_region`.
+- Install dependencies and deploy the infrastructure.
     ```
     # Install frontend dependencies
     cd frontend
@@ -67,10 +73,27 @@ aws secretsmanager create-secret \
     # Deploy the infrastructure (automatically builds frontend)
     cd ../infra
     pip install -r requirements.txt
+    cdk bootstrap   # once per account and region
     cdk deploy
     ```
-- In your AWS account, find the Cognito Userpool created by the above deployment and add a user. When creating user, use your full email id in username field. 
-- In your browser, access the endpoint given by the deployment command above and login with the email id that you used to create the user.
+- Create a user. Users sign in with their email address; Cognito emails a temporary password and asks for a new one at first sign-in. Use the `UserPoolId` printed by the deployment.
+    ```
+    aws cognito-idp admin-create-user \
+        --user-pool-id <UserPoolId> \
+        --username you@example.com \
+        --user-attributes Name=email,Value=you@example.com Name=email_verified,Value=true \
+        --desired-delivery-mediums EMAIL \
+        --region ap-south-1
+    ```
+- In your browser, open the `CloudFrontURL` printed by the deployment and sign in with that email address.
+
+
+## Changing the LLM
+The STT-LLM-TTS pipelines read the Bedrock model (or inference profile) ID from the SSM parameter `/VoicebotStack/llm-model` at the start of each session, so you can switch models without a redeploy (new sessions pick it up within a minute):
+```
+aws ssm put-parameter --name /VoicebotStack/llm-model --value <model or inference profile ID> --overwrite --region ap-south-1
+```
+The parameter's value comes from `llm_model` in `infra/cdk.json`; if you later change `llm_model` there, the next deploy overwrites the parameter. Thinking is turned off by default for Claude models for faster replies; set the backend environment variable `LLM_THINKING=default` to keep each model's own behaviour.
 
 ## Customizing
 To change the behaviour of the bot, you can edit the prompt and the set of tools in the `backend/usecase.py` file. You may also want to load the rigth set of files into the Bedrock knowledgebase for the bot to answer correctly based on facts. Remember to re-deploy after your changes.

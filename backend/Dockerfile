@@ -1,7 +1,8 @@
 # Copyright 2026 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 
-FROM python:3.12-slim
+# Docker official image mirrored on Amazon ECR Public (avoids pulling from Docker Hub)
+FROM public.ecr.aws/docker/library/python:3.12-slim
 
 # Build tools for Python packages that compile native extensions (e.g. fasttext)
 RUN apt-get update && apt-get install -y --no-install-recommends \
