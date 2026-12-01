@@ -211,6 +211,10 @@ class InfraStack(Stack):
             "LLM_MODEL_PARAM": llm_model_param.parameter_name,
             "NOVA_SONIC_MODEL": nova_sonic_model,
             "NOVA_SONIC_REGION": nova_sonic_region,
+            # Conversation logging is deliberately on. Set LOG_LEVEL to "INFO" and remove
+            # LLM_DEBUG_LOGGING to stop writing transcripts and LLM responses to CloudWatch.
+            "LOG_LEVEL": "DEBUG",
+            "LLM_DEBUG_LOGGING": "1",
         }
 
         if knowledgebase:

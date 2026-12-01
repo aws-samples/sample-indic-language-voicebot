@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT-0
 
 import os
+import sys
 import asyncio
 import time
 from loguru import logger
@@ -21,8 +22,10 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMRunFrame,
     LLMTextFrame,
+    OutputTransportMessageUrgentFrame,
     TranscriptionFrame,
     TTSSpeakFrame,
+    TTSTextFrame,
     TTSUpdateSettingsFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
@@ -50,11 +53,12 @@ from strands.hooks import BeforeToolCallEvent
 from pipecat.services.aws.nova_sonic.llm import AWSNovaSonicLLMService, AudioConfig
 from pipecat.services.smallest.stt import SmallestSTTService
 from pipecat.services.smallest.tts import SmallestTTSService, language_to_smallest_tts_language
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.observers.loggers.llm_log_observer import LLMLogObserver
 from functools import wraps
 import inspect
 
-from JsonSerializer import JsonSerializer
+from JsonSerializer import JsonSerializer, MessageType
 from utils import (
     AUTH_SUBPROTOCOL,
     get_token_from_subprotocols,
@@ -64,6 +68,10 @@ from utils import (
 from usecase import build_system_prompt, get_tools
 
 load_dotenv(override=True)
+# Explicit log level instead of loguru's DEBUG default. Conversation content (pipecat service
+# transcripts, LLMLogObserver) is only logged at DEBUG, so it is off unless LOG_LEVEL=DEBUG.
+logger.remove()
+logger.add(sys.stderr, level=os.getenv("LOG_LEVEL", "INFO"))
 USER_POOL_ID =  os.environ["USER_POOL_ID"]
 APP_CLIENT_ID =  os.environ["APP_CLIENT_ID"]
 REGION = os.environ["AWS_DEFAULT_REGION"]
@@ -553,6 +561,33 @@ class ToolCallInterceptor(FrameProcessor):
         await super().process_frame(frame, direction)
         await self.push_frame(frame, direction)
 
+class TranscriptForwarder(BaseObserver):
+    """Sends the user's final transcripts and the bot's spoken text to this session's client."""
+
+    def __init__(self, transport):
+        super().__init__()
+        self._transport = transport
+        self._seen = set()  # an observer sees a frame once per hop; forward it only once
+
+    async def on_push_frame(self, data: FramePushed):
+        frame = data.frame
+        if isinstance(frame, TranscriptionFrame):
+            event = MessageType.USER_TRANSCRIPT
+        elif isinstance(frame, TTSTextFrame):
+            # Send bot text only when the output transport passes it on, after the audio queued
+            # before it. Text still queued at an interruption is discarded and never sent.
+            if data.source is not self._transport.output():
+                return
+            event = MessageType.BOT_TRANSCRIPT
+        else:
+            return
+        if frame.id in self._seen or not frame.text.strip():
+            return
+        self._seen.add(frame.id)
+        await self._transport.output().send_message(
+            OutputTransportMessageUrgentFrame(message={"event": event, "data": frame.text})
+        )
+
 async def run_bot(websocket_client, pipeline, language, voice=None):
     update_credentials()
 
@@ -691,7 +726,8 @@ async def run_bot(websocket_client, pipeline, language, voice=None):
             audio_in_sample_rate=SAMPLE_RATE,
             audio_out_sample_rate=SAMPLE_RATE,
         ),
-        observers=[LLMLogObserver()],
+        observers=[TranscriptForwarder(transport)]
+        + ([LLMLogObserver()] if os.getenv("LLM_DEBUG_LOGGING") == "1" else []),
         idle_timeout_secs=IDLE_TIMEOUT_SECS,
         # Closed by on_idle_timeout below, so the client is told why.
         cancel_on_idle_timeout=False,
@@ -799,7 +835,10 @@ async def websocket_endpoint(websocket: WebSocket):
 
 async def main():
     logger.info("App starting")
-    config = uvicorn.Config(app, host="0.0.0.0", port=8080)
+    # Bound inbound WebSocket messages: no compression (so a tiny frame cannot inflate into a
+    # huge buffer), 64 KB max message, and a short per-connection receive queue.
+    config = uvicorn.Config(app, host="0.0.0.0", port=8080,
+                            ws_max_size=65536, ws_max_queue=8, ws_per_message_deflate=False)
     server = uvicorn.Server(config)
     await server.serve()
 

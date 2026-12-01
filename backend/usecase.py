@@ -120,7 +120,7 @@ async def policy_lookup(waiting_message:str, query: str) -> List[Dict]:
                 }
             }
         )
-        logger.debug(f'response: {response}')
+        logger.trace(f'response: {response}')
 
         for result in response.get('retrievalResults', []):
             doc_info = {
@@ -131,7 +131,7 @@ async def policy_lookup(waiting_message:str, query: str) -> List[Dict]:
             }
             results.append(doc_info)
 
-        logger.debug(f'results: {results}')
+        logger.trace(f'results: {results}')
     except Exception as error:
         logger.exception(f"Error: {error}")
     

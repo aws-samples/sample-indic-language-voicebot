@@ -36,6 +36,8 @@ function useAudio() {
     const playbackNodeRef = useRef(null);
     const captureNodeRef = useRef(null);
     const micStreamRef = useRef(null);
+    // AudioContext time at which the bot audio queued so far finishes playing.
+    const playbackEndRef = useRef(0);
 
     const initAudio = async (onAudioCapture) => {
         const audioContext = new (window.AudioContext || window.webkitAudioContext)({
@@ -93,12 +95,23 @@ function useAudio() {
             type: 'data',
             audio: float32Array
         });
+        const ctx = audioContextRef.current;
+        if (ctx) {
+            playbackEndRef.current = Math.max(playbackEndRef.current, ctx.currentTime) + float32Array.length / ctx.sampleRate;
+        }
     };
 
     const stopAudio = () => {
         playbackNodeRef.current?.port.postMessage({
             type: 'stop'
         });
+        playbackEndRef.current = 0;
+    };
+
+    // Seconds until the bot audio queued so far has finished playing.
+    const getPlaybackDelay = () => {
+        const ctx = audioContextRef.current;
+        return ctx ? Math.max(0, playbackEndRef.current - ctx.currentTime) : 0;
     };
 
     const cleanupAudio = () => {
@@ -119,6 +132,7 @@ function useAudio() {
             audioContextRef.current.close();
         }
         audioContextRef.current = null;
+        playbackEndRef.current = 0;
     };
 
     return [
@@ -126,6 +140,7 @@ function useAudio() {
         playChunk,
         stopAudio,
         cleanupAudio,
+        getPlaybackDelay,
     ];
 };
 export default useAudio;

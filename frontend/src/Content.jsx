@@ -112,20 +112,35 @@ function Content({ signOut, user, apiUrl }) {
         return normalizeSettings(DEFAULT_SETTINGS);
     });
 
+    const [transcript, setTranscript] = useState([]);
+    const [showTranscript, setShowTranscript] = useState(false);
+    const transcriptEndRef = useRef(null);
     const wsRef = useRef(null);
     const micSpectrumRef = useRef(null);
     const botSpectrumRef = useRef(null);
-    const [initAudio, playChunk, stopAudio, cleanupAudio] = useAudio();
+    const [initAudio, playChunk, stopAudio, cleanupAudio, getPlaybackDelay] = useAudio();
+    // Bot text waiting for the audio before it to finish playing; cancelled on interruption.
+    const pendingBotTextRef = useRef([]);
+    const cancelPendingBotText = () => {
+        pendingBotTextRef.current.forEach(clearTimeout);
+        pendingBotTextRef.current = [];
+    };
 
     useEffect(() => {
         localStorage.setItem('settings', JSON.stringify(settings));
     }, [settings]);
+
+    useEffect(() => {
+        transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }, [transcript, showTranscript]);
 
     const engage = async () => {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
             wsRef.current.close();
         }
 
+        cancelPendingBotText();
+        setTranscript([]);
         console.log('Connecting ', apiUrl)
         const params = new URLSearchParams({
             pipeline: settings.pipeline,
@@ -177,6 +192,25 @@ function Content({ signOut, user, apiUrl }) {
 
             if (message.event === 'stop' || message.event === 'interruption') {
                 stopAudio();
+                cancelPendingBotText();
+            }
+
+            if (message.event === 'user_transcript' || message.event === 'bot_transcript') {
+                const role = message.event === 'user_transcript' ? 'user' : 'bot';
+                const addEntry = () => setTranscript(prev => {
+                    const last = prev[prev.length - 1];
+                    // Consecutive bot sentences belong to the same reply.
+                    if (role === 'bot' && last?.role === 'bot') {
+                        return [...prev.slice(0, -1), { role, text: `${last.text} ${message.data}` }];
+                    }
+                    return [...prev, { role, text: message.data }];
+                });
+                if (role === 'bot') {
+                    // Show the text when the audio received before it has finished playing.
+                    pendingBotTextRef.current.push(setTimeout(addEntry, getPlaybackDelay() * 1000));
+                } else {
+                    addEntry();
+                }
             }
         };
 
@@ -202,6 +236,7 @@ function Content({ signOut, user, apiUrl }) {
     };
 
     const disengage = () => {
+        cancelPendingBotText();
         if (wsRef.current?.readyState === WebSocket.OPEN) {
             wsRef.current.close();
         }
@@ -244,6 +279,10 @@ function Content({ signOut, user, apiUrl }) {
                             {isEngaged ? 'Disengage' : 'Engage'}
                         </Nav.Link>
 
+                        <Nav.Link onClick={() => setShowTranscript(!showTranscript)} active={showTranscript}>
+                            Transcript
+                        </Nav.Link>
+
                         <Nav.Link
                             onClick={isEngaged ? undefined : () => setShowSettings(true)}
                             style={{
@@ -270,6 +309,14 @@ function Content({ signOut, user, apiUrl }) {
                     <Spectrum ref={micSpectrumRef} color="#01ff01" />
                     <Spectrum ref={botSpectrumRef} color="#0101ff" />
                 </div>
+                {showTranscript && (
+                    <div className="transcript-panel" onClick={(e) => e.stopPropagation()}>
+                        {transcript.map((entry, i) => (
+                            <div key={i} className={`transcript-entry transcript-${entry.role}`}>{entry.text}</div>
+                        ))}
+                        <div ref={transcriptEndRef} />
+                    </div>
+                )}
             </div >
 
             <Modal show={showSettings} onHide={() => setShowSettings(false)} centered>
