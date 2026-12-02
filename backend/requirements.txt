@@ -6,11 +6,11 @@ httpx==0.28.1
 requests==2.33.0
 onnxruntime==1.24.3
 strands-agents==1.67.0
-strands-agents-tools
+strands-agents-tools==0.9.0
 soundfile==0.13.1
 websockets==15.0.1
 cryptography==50.0.2
-aiohttp>=3.11.11
+aiohttp==3.14.5
 aws-sdk-bedrock-runtime
 numpy==1.26.4
-fasttext
+fasttext==0.9.3

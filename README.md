@@ -108,8 +108,9 @@ To change the behaviour of the bot, you can edit the prompt and the set of tools
     ```
 
 ## Disclaimer
-You should consider doing your own independent assessment before using the content in this sample for production purposes. This may include (amongst other things) testing, securing, and optimizing the content provided in this sample, based on your specific quality control practices and standards.
+You should consider doing your own independent assessment before using the content in this sample for production purposes. This may include (amongst other things) testing, securing, and optimizing the content provided in this sample, based on your specific quality control practices and standards. This sample installs third-party open source packages. They are not bundled in this repository, and each package keeps its own license. Please review these license terms before using this sample in production.
 
 ## Authors
 - [Sureshkumar K V](https://github.com/SureshkumarKV)
 - [Sameer Shrivastava](https://www.linkedin.com/in/sameer-shrivastava/)
+- [Urvi Sharma](https://www.linkedin.com/in/sharma-urvi/)
