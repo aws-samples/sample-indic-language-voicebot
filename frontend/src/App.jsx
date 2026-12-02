@@ -24,7 +24,7 @@ function App({ apiUrl }) {
     return (
         <div className='app'>
             <Authenticator
-                loginMechanisms={['email']}  // Only allow email-based login
+                loginMechanisms={['email']}
                 components={components}      // Use custom components
                 hideSignUp                   // Disable self-service sign up
             >

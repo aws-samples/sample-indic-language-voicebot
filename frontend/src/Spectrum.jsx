@@ -53,8 +53,10 @@ const Spectrum = forwardRef(({ color = '#00ff55', isFlipped = false }, ref) => {
 
     // Convert frequency (Hz) to array index in frequency data
     const freqToIndex = (freq, sampleRate, dataArrayLength) => {
-        // Nyquist frequency is sampleRate/2
-        return Math.round(freq / (sampleRate / 2) * dataArrayLength);
+        // Nyquist frequency is sampleRate/2. Clamp so MAX_FREQ at/above Nyquist
+        // (e.g. 8 kHz with a 16 kHz context) doesn't read past the end of the array.
+        const index = Math.round(freq / (sampleRate / 2) * dataArrayLength);
+        return Math.min(Math.max(index, 0), dataArrayLength - 1);
     };
 
     // Logarithmic interpolation for natural frequency distribution

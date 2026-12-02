@@ -2,9 +2,9 @@
     "amplify": {
         "Auth": {
             "Cognito": {
-                "userPoolClientId": "USER_POOL_APP_CLIENT_ID",
-                "userPoolId": "USER_POOL_ID",
-                "identityPoolId": "COGNITO_IDENITITY_POOL_ID",
+                "userPoolClientId": "userPoolClientId",
+                "userPoolId": "userPoolId",
+                "identityPoolId": "identityPoolId",
                 "region": "ap-south-1"
             }
         }

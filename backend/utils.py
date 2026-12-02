@@ -4,41 +4,60 @@
 import os
 from loguru import logger
 import jwt
-import json
 import requests
 
 USER_POOL_ID =  os.environ["USER_POOL_ID"]
 APP_CLIENT_ID =  os.environ["APP_CLIENT_ID"]
 REGION = os.environ["AWS_DEFAULT_REGION"]
 
-def validate_websocket_auth(query_params: dict) -> bool:
-    id_token = query_params.get("token")
-    if id_token:
-        try:
-            jwks_url = f"https://cognito-idp.{REGION}.amazonaws.com/{USER_POOL_ID}/.well-known/jwks.json"
-            jwks_client = jwt.PyJWKClient(jwks_url)
+COGNITO_ISSUER = f"https://cognito-idp.{REGION}.amazonaws.com/{USER_POOL_ID}"
 
-            signing_key = jwks_client.get_signing_key_from_jwt(id_token)
-            verified_claims = jwt.decode(
-                id_token,
-                signing_key.key,
-                algorithms=["RS256"],
-                audience=APP_CLIENT_ID,
-                issuer=f"https://cognito-idp.{REGION}.amazonaws.com/{USER_POOL_ID}",
-            )
+# Created once per process: PyJWKClient caches Cognito's signing keys (JWKS) and only
+# refetches them when the cache expires or a token arrives with an unknown key id.
+_jwks_client = jwt.PyJWKClient(f"{COGNITO_ISSUER}/.well-known/jwks.json", cache_jwk_set=True, lifespan=3600)
 
-            logger.info("Frontend connection authenticated via Cognito JWT: " + json.dumps(verified_claims))
-            return True
+# The browser sends the Cognito ID token in the Sec-WebSocket-Protocol header rather than the
+# URL, so it doesn't end up in access logs. It offers two subprotocols: AUTH_SUBPROTOCOL, which
+# the server echoes back, and AUTH_TOKEN_PREFIX + <id token>, which is never echoed.
+AUTH_SUBPROTOCOL = "voicebot"
+AUTH_TOKEN_PREFIX = "auth."
 
-        except Exception as e:
-            logger.info("Frontend connection rejected for Cognito JWT")
-            logger.error(e)
-            return False
-    
-    logger.error("No authentication credentials provided.")
-    return False
 
-def update_dredentials():
+def get_token_from_subprotocols(subprotocols: list[str]) -> str | None:
+    """Returns the ID token offered as an `auth.<token>` WebSocket subprotocol, if any."""
+    for protocol in subprotocols or []:
+        if protocol.startswith(AUTH_TOKEN_PREFIX):
+            return protocol[len(AUTH_TOKEN_PREFIX):] or None
+    return None
+
+
+def verify_cognito_id_token(id_token: str) -> dict | None:
+    """
+    Verifies a Cognito ID token (signature, expiry, issuer, audience, token_use) and returns
+    its claims, or None if it is invalid. Blocking on a JWKS cache miss, so call it via
+    asyncio.to_thread from async code.
+    """
+    try:
+        signing_key = _jwks_client.get_signing_key_from_jwt(id_token)
+        claims = jwt.decode(
+            id_token,
+            signing_key.key,
+            algorithms=["RS256"],
+            audience=APP_CLIENT_ID,
+            issuer=COGNITO_ISSUER,
+            options={"require": ["exp", "iat", "sub"]},
+        )
+    except Exception as e:
+        logger.info(f"Rejected Cognito JWT: {e.__class__.__name__}: {e}")
+        return None
+
+    if claims.get("token_use") != "id":
+        logger.info("Rejected Cognito JWT: not an ID token")
+        return None
+
+    return claims
+
+def update_credentials():
     """
     Updates AWS credentials by fetching from ECS container metadata endpoint.
     Used in containerized environments to maintain fresh credentials.
