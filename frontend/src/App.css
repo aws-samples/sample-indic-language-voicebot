@@ -91,6 +91,31 @@
     justify-content: center;
 }
 
+.transcript-panel {
+    width: 360px;
+    flex-shrink: 0;
+    overflow-y: auto;
+    padding: 16px;
+    /* Same as the edge of the visualiser's radial gradient, so the panel blends in. */
+    background: #000;
+}
+.transcript-entry {
+    margin-bottom: 8px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 1rem;
+    line-height: 1.4;
+}
+.transcript-user {
+    margin-left: 40px;
+    background: rgba(34, 229, 90, 0.10);
+    border: 1px solid rgba(34, 229, 90, 0.5);
+}
+.transcript-bot {
+    margin-right: 40px;
+    background: rgba(61, 155, 255, 0.10);
+    border: 1px solid rgba(61, 155, 255, 0.5);
+}
 .loading {
     position: fixed;
     left: 0;
