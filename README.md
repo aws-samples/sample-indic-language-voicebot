@@ -63,6 +63,7 @@ __Key Features:__
     - `knowledgebase`: your knowledge base ID, or `""` to run without one.
     - `secret_name`: the Smallest.ai secret name, or remove it if you are not using Smallest.ai.
     - `vpc_id`: an existing VPC to deploy into (it needs public subnets and private subnets with a NAT route), or `""` to create a new VPC.
+    - `waf_web_acl_id`: (optional) the ARN of an existing AWS WAF web ACL to attach to the CloudFront distribution (WAFv2, CLOUDFRONT scope, created in us-east-1), or `""` for no WAF.
     - Optionally `nova_sonic_model` and `nova_sonic_region`.
 - Install dependencies and deploy the infrastructure.
     ```
