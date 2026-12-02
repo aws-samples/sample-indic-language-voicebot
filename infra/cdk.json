@@ -101,6 +101,7 @@
         "secret_name": "smallest_key",
         "nova_sonic_model": "amazon.nova-2-5-sonic",
         "nova_sonic_region": "us-east-1",
-        "vpc_id": ""
+        "vpc_id": "",
+        "waf_web_acl_id": ""
     }
 }

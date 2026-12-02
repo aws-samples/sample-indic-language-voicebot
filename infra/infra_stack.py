@@ -40,6 +40,9 @@ class InfraStack(Stack):
         secret_name = self.node.try_get_context("secret_name")
         nova_sonic_model = self.node.try_get_context("nova_sonic_model") or "amazon.nova-2-5-sonic"
         nova_sonic_region = self.node.try_get_context("nova_sonic_region") or "us-east-1"
+        # Optional: an existing WAF web ACL to attach to the CloudFront distribution. For WAFv2 use
+        # the web ACL ARN (CLOUDFRONT scope, created in us-east-1). Leave empty for no WAF.
+        waf_web_acl_id = self.node.try_get_context("waf_web_acl_id") or None
 
         # Use an existing VPC when `vpc_id` is set in cdk.json or passed with `cdk deploy -c vpc_id=vpc-...`;
         # leave it empty to create a new VPC.
@@ -374,6 +377,7 @@ class InfraStack(Stack):
         distribution = cloudfront.Distribution(
             self, "VoicebotDistribution",
             comment="Voicebot Frontend Distribution",
+            web_acl_id=waf_web_acl_id,
             geo_restriction=cloudfront.GeoRestriction.allowlist("IN"),
             default_behavior=cloudfront.BehaviorOptions(
                 origin=origins.S3BucketOrigin.with_origin_access_control(website_bucket),
